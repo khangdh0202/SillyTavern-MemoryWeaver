@@ -750,7 +750,10 @@ export function parseChapterResponse(text, { batchId: expectedBatchId = null } =
  * only (any add invalidates the patch — enforced by the runner).
  * ========================================================================= */
 
-export const CONSOLIDATION_BATCH_MAX = 80;
+/* v0.9.4: 80 → 40 — one cleanup reply covering 80 rewritten entries
+   overflowed the completion budget (truncated JSON). Smaller batches keep
+   each reply short; a run still covers up to 4 batches. */
+export const CONSOLIDATION_BATCH_MAX = 40;
 
 export const DEFAULT_CONSOLIDATION_SYSTEM = [
     'You are the memory curator for an interactive story chat. You review an EXISTING list of memory entries and clean it up. You do not see the chat — work only from the listed memories.',

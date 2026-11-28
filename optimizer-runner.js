@@ -39,6 +39,10 @@ import {
 import { payloadDigest } from './recall-core.js';
 
 export const OPTIMIZER_RESPONSE_LENGTH = 4096;
+/* v0.9.4: the cleanup pass may rewrite (update) most entries of a batch —
+   ~40 Vietnamese entries plus reasoning tokens overflowed 4096 and the
+   reply was cut mid-string ("Unterminated string" parse failure). */
+export const CONSOLIDATION_RESPONSE_LENGTH = 8192;
 const MAX_AUTO_ATTEMPTS_PER_RANGE = 2;
 /* v0.6.0 (T9.5): an active appointment is auto-marked missed only after this
    much grace beyond due (counted messages for `after`, story days for
@@ -1124,7 +1128,7 @@ export function createOptimizerRunner(deps) {
             response = await deps.generate({
                 prompt: prompt.user,
                 instructOverride: true,
-                responseLength: OPTIMIZER_RESPONSE_LENGTH,
+                responseLength: CONSOLIDATION_RESPONSE_LENGTH,
                 systemPrompt: prompt.system,
             });
         } catch (error) {
@@ -1212,7 +1216,7 @@ export function createOptimizerRunner(deps) {
         };
     }
 
-    /* runConsolidation — up to `maxBatches` batches (≤80 entries each,
+    /* runConsolidation — up to `maxBatches` batches (≤40 entries each,
        grouped by primary entity, largest groups first). Returns the runBurst
        aggregate shape { ok, chunks, totals, stopped, requeue, skipped,
        partiallyCommitted, error? }. */
