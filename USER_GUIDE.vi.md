@@ -252,7 +252,7 @@ Chế độ **Siêu thông minh** đặt:
 Tab **Trong prompt** → **AI có nhớ chuyện này không?** cho biết lý do và nút sửa. Chat dài thì bật **Vector recall** hoặc tăng *Dung lượng memory trong prompt*. Trong chat Storyline, kiểm tra function **Memory Keeper** đã bật.
 
 **H: `No message generated` / "The API returned an EMPTY completion"?**
-Model reasoning đốt hết ngân sách trả lời (4096 token). Từ v0.5.0 extension **không** tự hạ Reasoning Effort (đổi cài đặt chung giữa lúc chạy không an toàn). Thường tự khỏi ở lần sau; nếu lặp lại, tự hạ Reasoning Effort hoặc đổi model.
+Model reasoning đốt hết ngân sách trả lời (16384 token). Từ v0.5.0 extension **không** tự hạ Reasoning Effort (đổi cài đặt chung giữa lúc chạy không an toàn). Thường tự khỏi ở lần sau; nếu lặp lại, tự hạ Reasoning Effort hoặc đổi model.
 
 **H: Số tin nhảy / không khớp?**
 Bản ≥ 0.2.1 đếm **tin hội thoại thật** — tool call/tin hệ thống không tính. Số mới là số đúng.

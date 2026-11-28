@@ -89,6 +89,7 @@ export function explainError(error) {
     if (/no message generated|empty (completion|response)|returned empty|empty_completion/i.test(raw)) {
         return tr('The model returned nothing — "thinking" models often use up all the tokens. Try lowering Reasoning Effort to low/auto, or switch models.');
     }
+    if (/cut off/i.test(raw)) return tr('The reply was cut off before the end — the model ran out of tokens, usually from long "thinking". Lower Reasoning Effort to low/medium, or switch models.');
     if (/batch ?id/i.test(raw)) return tr('The model copied the example block instead of answering — this usually fixes itself on the next run.');
     if (/json|parse|unexpected token/i.test(raw)) return tr('The model returned broken JSON — retry, or use a model that follows formats better.');
     if (/missing <?memory_update/i.test(raw)) return tr('The model did not return a <MEMORY_UPDATE> block — retry, or check your custom prompt (if any).');

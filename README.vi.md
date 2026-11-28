@@ -129,7 +129,7 @@ Không có `entity=` thì `add` gắn nhân vật đang chat (hoặc `USER`); m�
 
 - **Không thấy memory sau N tin** — xem toast và lịch sử chạy ở tab **Tình trạng**; Console (F12) có các dòng `[Memory Weaver]`.
   - Lỗi API (vd `Not Found` / HTTP 404): ST server chỉ chuyển `statusText` của upstream; mở **console của server ST** — dòng `Chat completion request error: ...` in status + body gốc (với OpenRouter thường là "No endpoints found matching your data policy/provider preferences"). Kiểm tra model, Privacy/Data policy của OpenRouter, provider/quantization + "Allow fallbacks", plugin web search và Middle-out. Con trỏ được giữ; lần thử kế chạy sau N tin mới, hoặc bấm **Ghi nhớ ngay**.
-  - `No message generated` / *The API returned an EMPTY completion*: thường là model reasoning đốt hết ngân sách 4096 token cho phần suy nghĩ. Từ v0.5.0 extension **không** tự đổi Reasoning Effort của bạn — tự hạ nó hoặc đổi model/provider.
+  - `No message generated` / *The API returned an EMPTY completion*: thường là model reasoning đốt hết ngân sách 16384 token cho phần suy nghĩ. Từ v0.5.0 extension **không** tự đổi Reasoning Effort của bạn — tự hạ nó hoặc đổi model/provider.
   - `Optimizer output rejected: ... Raw (first 800 chars): ...`: model trả sai định dạng. Đổi model hoặc thêm chỉ dẫn vào "System prompt riêng cho lượt ghi nhớ".
   - Patch rỗng hợp lệ ("Không có gì mới cần lưu") không phải lỗi: con trỏ vẫn tiến.
 - **Tự động không chạy** — chế độ phải là **Tự động** và extension đang bật; Console có dòng `Auto optimization queued: ...`. Sau một lần lỗi, lần thử kế chờ đủ N tin mới.

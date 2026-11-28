@@ -265,7 +265,7 @@ function clampSetting(value, bounds) {
 /* v0.9: `contextChars` = length of extra fixed prompt context (the chapter
  * "Story so far" section) — budgeted like the system prompt; the existing-
  * memories cap follows existingLimitFor(settings) (optimizerExistingMax). */
-export function planNextBatch({ chat, cursor = 0, existingEntries = [], settings = {}, skipped = [], systemChars = null, limitEnd = null, resolveName = null, contextChars = 0 } = {}) {
+export function planNextBatch({ chat, cursor = 0, existingEntries = [], settings = {}, skipped = [], systemChars = null, limitEnd = null, resolveName = null, contextChars = 0, maxMessages = null } = {}) {
     const list = Array.isArray(chat) ? chat : [];
     const len = list.length;
     const start = Math.max(0, Math.min(Number(cursor) || 0, len));
@@ -273,7 +273,10 @@ export function planNextBatch({ chat, cursor = 0, existingEntries = [], settings
         ? len
         : Math.max(start, Math.min(len, Math.floor(Number(limitEnd))));
     const budgetTokens = clampSetting(settings.optimizerInputBudgetTokens, OPTIMIZER_INPUT_BUDGET);
-    const chunkCap = CHUNK_MAX;
+    /* v0.9.4: `maxMessages` lowers the cap (truncated-reply retry). */
+    const chunkCap = Number.isFinite(Number(maxMessages)) && Number(maxMessages) >= 1
+        ? Math.min(CHUNK_MAX, Math.floor(Number(maxMessages)))
+        : CHUNK_MAX;
     const skipList = (Array.isArray(skipped) ? skipped : [])
         .map(item => ({ rawIndex: Math.max(0, Math.floor(Number(item?.rawIndex)) || 0), reason: String(item?.reason ?? 'oversized_message').slice(0, 60) }));
     const systemLength = systemChars === null || systemChars === undefined || !Number.isFinite(Number(systemChars))

@@ -35,7 +35,7 @@ const CHAPTERS_KEY = 'memoryweaver_chapters';
    LONGER clamps the user's global reasoning effort (no request-scoped
    override exists in ST 1.18.0 — the old clamp mutated global settings and
    restored them, which could clobber user changes made mid-flight). */
-const OPTIMIZER_RESPONSE_LENGTH = 4096;
+const OPTIMIZER_RESPONSE_LENGTH = 16384;
 /* Recovery copy for a corrupt chat state: the raw variable is copied here
    (bounded) before anything may overwrite it; writes are refused until the
    user repairs the state manually. */

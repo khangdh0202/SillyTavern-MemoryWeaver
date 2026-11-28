@@ -252,7 +252,7 @@ Extensions → Memory Weaver. The **Language** selector sits at the very top; be
 **In prompt** tab → **Does the AI remember this?** tells you why and offers a fix. For long chats enable **Vector recall** or raise the prompt memory budget. In Storyline chats, check that the **Memory Keeper** function is enabled.
 
 **Q: `No message generated` / "The API returned an EMPTY completion"?**
-A reasoning model burned its whole completion budget (4096 tokens). Since v0.5.0 the extension does **not** lower Reasoning Effort for you (mutating global settings mid-run is unsafe). Usually transient; if it repeats, lower Reasoning Effort yourself or switch models.
+A reasoning model burned its whole completion budget (16384 tokens). Since v0.5.0 the extension does **not** lower Reasoning Effort for you (mutating global settings mid-run is unsafe). Usually transient; if it repeats, lower Reasoning Effort yourself or switch models.
 
 **Q: Progress numbers jumped / don't match the message count?**
 Since v0.2.1 the counters measure **real conversation messages** — tool calls and system messages don't count. The new number is the correct one.

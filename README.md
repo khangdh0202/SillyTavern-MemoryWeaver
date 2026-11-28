@@ -129,7 +129,7 @@ Without `entity=`, `add` tags the active character (or `USER`); default importan
 
 - **No memories after N messages** — check the toast and the **Health** tab run history; the Console (F12) shows `[Memory Weaver]` lines.
   - API failure (e.g. `Not Found` / HTTP 404): the ST server forwards only the upstream `statusText`; open the **ST server console** — the `Chat completion request error: ...` line shows the real status and body (for OpenRouter often "No endpoints found matching your data policy/provider preferences"). Check the model, your OpenRouter privacy/data policy, provider/quantization + "Allow fallbacks", web-search plugins and Middle-out. The cursor is kept; the next attempt runs after another N messages, or press **Remember now**.
-  - `No message generated` / *The API returned an EMPTY completion*: usually a reasoning model that spent its whole 4096-token completion budget thinking. Memory Weaver does **not** change your Reasoning Effort (since v0.5.0) — lower it yourself or switch model/provider.
+  - `No message generated` / *The API returned an EMPTY completion*: usually a reasoning model that spent its whole 16384-token completion budget thinking. Memory Weaver does **not** change your Reasoning Effort (since v0.5.0) — lower it yourself or switch model/provider.
   - `Optimizer output rejected: ... Raw (first 800 chars): ...`: the model used the wrong format. Try another model or add guidance in the custom optimizer system prompt.
   - An empty-but-valid patch ("Nothing new to save") is not an error: the cursor advances.
 - **Auto doesn't run** — mode must be **Automatic** and the extension enabled; the Console shows `Auto optimization queued: ...`. After a failure the next try waits for N new messages.

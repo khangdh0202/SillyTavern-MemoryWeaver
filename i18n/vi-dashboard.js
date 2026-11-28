@@ -27,6 +27,7 @@ export default {
     "Blocked by an overlong message": "Bị chặn bởi một tin quá dài",
     "The model returned nothing — \"thinking\" models often use up all the tokens. Try lowering Reasoning Effort to low/auto, or switch models.": "Model trả về rỗng — model \"suy nghĩ\" thường dùng hết token. Thử hạ Reasoning Effort xuống low/auto hoặc đổi model.",
     "The model copied the example block instead of answering — this usually fixes itself on the next run.": "Model chép nhầm khối mẫu thay vì trả kết quả thật — thường tự hết ở lần chạy sau.",
+    "The reply was cut off before the end — the model ran out of tokens, usually from long \"thinking\". Lower Reasoning Effort to low/medium, or switch models.": "Câu trả lời bị cắt giữa chừng — model hết token, thường do \"suy nghĩ\" quá dài. Hạ Reasoning Effort xuống low/medium, hoặc đổi model.",
     "The model returned broken JSON — retry, or use a model that follows formats better.": "Model trả về JSON hỏng — thử lại, hoặc dùng model làm theo định dạng tốt hơn.",
     "The model did not return a <MEMORY_UPDATE> block — retry, or check your custom prompt (if any).": "Model không trả khối <MEMORY_UPDATE> — thử lại hoặc kiểm tra prompt riêng (nếu có).",
     "The model tried to edit/delete a memory that does not exist — the whole pass was rejected to be safe.": "Model sửa/xoá một memory không tồn tại — cả lượt bị từ chối để an toàn.",

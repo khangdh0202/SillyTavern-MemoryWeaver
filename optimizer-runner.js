@@ -38,12 +38,18 @@ import {
 } from './processing-core.js';
 import { payloadDigest } from './recall-core.js';
 
-export const OPTIMIZER_RESPONSE_LENGTH = 4096;
-/* v0.9.4: the cleanup pass may rewrite (update) most entries of a batch —
-   ~40 Vietnamese entries plus reasoning tokens overflowed 4096 and the
-   reply was cut mid-string ("Unterminated string" parse failure). */
-export const CONSOLIDATION_RESPONSE_LENGTH = 8192;
+/* v0.9.4: 4096 → 16384 for every pass. OpenRouter counts reasoning tokens
+   INSIDE max_tokens: a thinking model on high effort spent ~3300 of 4096
+   tokens thinking and the reply was cut mid-string ("Unterminated string"),
+   or came back empty ("No message generated"). The budget is a ceiling —
+   providers bill only the tokens actually produced. */
+export const OPTIMIZER_RESPONSE_LENGTH = 16384;
 const MAX_AUTO_ATTEMPTS_PER_RANGE = 2;
+/* v0.9.4: truncated-reply retries (memory pass + cleanup): halve the batch at
+   most twice (60 → 30 → 15 messages; 40 → 20 → 10 memories), never below
+   the split minimum. */
+const TRUNCATION_RETRY_MAX = 2;
+const TRUNCATION_SPLIT_MIN = 5;
 /* v0.6.0 (T9.5): an active appointment is auto-marked missed only after this
    much grace beyond due (counted messages for `after`, story days for
    `story_day`). Sub-toggle, default OFF. */
@@ -69,7 +75,10 @@ export function createOptimizerRunner(deps) {
         if (typeof deps?.[name] !== 'function') throw new Error(`optimizer-runner: missing dep ${name}`);
     }
 
-    const runtime = { markers: new Map() };
+    /* chunkCap (v0.9.4): message cap learned from a truncated reply — sticky
+       until resetRetryMarkers (chat change) so later chunks do not repeat the
+       cut-off. null = CHUNK_MAX. */
+    const runtime = { markers: new Map(), chunkCap: null };
     const rangeFingerprintFn = typeof deps.rangeFingerprint === 'function' ? deps.rangeFingerprint : rangeFingerprint;
     const canonicalFingerprintFn = typeof deps.canonicalFingerprint === 'function' ? deps.canonicalFingerprint : canonicalEntriesFingerprint;
     const now = () => (typeof deps.clock?.now === 'function' ? deps.clock.now() : Date.now());
@@ -191,7 +200,7 @@ export function createOptimizerRunner(deps) {
        advancePolicy: 'tail' = cursor advances to the dispatched tail (normal
        path); 'keepCursor' = the cursor is untouched (targeted recent-window
        pass with a pending gap — a pending gap is never claimed, B4.5). */
-    async function runChunk({ sourceLabel = 'auto', manual = false, forcedRange = null, advancePolicy = 'tail', runId = null } = {}) {
+    async function runChunk({ sourceLabel = 'auto', manual = false, forcedRange = null, advancePolicy = 'tail', runId = null, truncationRetries = 0 } = {}) {
         const settingsNow = settings();
         if (settingsNow.enabled === false) {
             return { terminal: true, stopReason: 'disabled', record: null };
@@ -237,9 +246,10 @@ export function createOptimizerRunner(deps) {
                 limitEnd: forcedRange.end,
                 resolveName,
                 contextChars,
+                maxMessages: runtime.chunkCap,
             });
         } else {
-            plan = planNextBatch({ chat, cursor: liveCursorAtPlan, existingEntries: stateAtPlan.entries, settings: settingsNow, skipped: skippedList, resolveName, contextChars });
+            plan = planNextBatch({ chat, cursor: liveCursorAtPlan, existingEntries: stateAtPlan.entries, settings: settingsNow, skipped: skippedList, resolveName, contextChars, maxMessages: runtime.chunkCap });
         }
 
         if (plan.blocked && advancePolicy === 'review') {
@@ -399,6 +409,16 @@ export function createOptimizerRunner(deps) {
         };
 
         const parsed = parseOptimizerResponse(response, { batchId });
+        /* v0.9.4: a reply cut off by the completion limit is retried at once
+           with half the messages (shorter JSON), at most TRUNCATION_RETRY_MAX
+           times; the smaller cap sticks for later chunks. Nothing was written
+           for the cut-off attempt, so no failure is recorded for it. */
+        if (!parsed.ok && parsed.truncated && truncationRetries < TRUNCATION_RETRY_MAX
+            && plan.eligibleCount >= TRUNCATION_SPLIT_MIN * 2 && !generationBusy()) {
+            runtime.chunkCap = Math.max(TRUNCATION_SPLIT_MIN, Math.floor(plan.eligibleCount / 2));
+            logWarn(`Optimizer reply was cut off (${response.length} chars) — retrying with at most ${runtime.chunkCap} messages. Lower Reasoning Effort if this keeps happening.`);
+            return runChunk({ sourceLabel, manual, forcedRange, advancePolicy, runId, truncationRetries: truncationRetries + 1 });
+        }
         if (!parsed.ok) {
             noteFailure(markerKey, manual);
             recordFailure({ outcome: 'failed', error: parsed.error, range: { start: plan.start, end: plan.end }, jobId: batchId, source: manual ? 'manual' : 'auto', scopeKey: batch.scopeKey, lifecycleEpoch: batch.lifecycleEpoch, runId, execution: { ...execution, stopReason: 'parse_failed' } });
@@ -1128,7 +1148,7 @@ export function createOptimizerRunner(deps) {
             response = await deps.generate({
                 prompt: prompt.user,
                 instructOverride: true,
-                responseLength: CONSOLIDATION_RESPONSE_LENGTH,
+                responseLength: OPTIMIZER_RESPONSE_LENGTH,
                 systemPrompt: prompt.system,
             });
         } catch (error) {
@@ -1142,6 +1162,12 @@ export function createOptimizerRunner(deps) {
         const execution = { ...executionBase, durationMs: Math.max(0, now() - startedAt), estInputTokens, estOutputChars: response.length, estOutputTokens: Math.ceil(response.length / 4) };
 
         const parsed = parseOptimizerResponse(response, { batchId });
+        /* v0.9.4: cut-off reply → the run loop splits this batch in half and
+           retries (nothing written, no failure recorded for this attempt). */
+        if (!parsed.ok && parsed.truncated && Number(batch.splitDepth ?? 0) < TRUNCATION_RETRY_MAX && editable.length >= TRUNCATION_SPLIT_MIN * 2) {
+            logWarn(`Consolidation reply was cut off (${response.length} chars) — splitting the batch of ${editable.length} memories in half. Lower Reasoning Effort if this keeps happening.`);
+            return { stopReason: null, record: null, truncated: true, editableIds: editable.map(entry => String(entry.id)) };
+        }
         if (!parsed.ok) return fail('parse_failed', parsed.error, execution);
         if (parsed.protocol !== 2) return fail('parse_failed', 'consolidation requires the protocol-2 envelope', execution);
         if (parsed.batchId !== batchId) return fail('batch_mismatch', 'batch id mismatch', execution);
@@ -1242,8 +1268,11 @@ export function createOptimizerRunner(deps) {
         const chunks = [];
         let stopped = null;
         let requeue = false;
-        const runnable = batches.slice(0, limit);
-        for (const batch of runnable) {
+        /* A queue: a truncated batch is replaced in place by its two halves
+           (same index / read-only context, splitDepth + 1). */
+        const queue = batches.slice(0, limit);
+        while (queue.length) {
+            const batch = queue.shift();
             if (generationBusy()) {
                 stopped = 'generation_active';
                 requeue = true;
@@ -1251,6 +1280,13 @@ export function createOptimizerRunner(deps) {
             }
             const nextCursor = rotate ? (batch.index + 1) % batches.length : null;
             const outcome = await runConsolidationBatch({ batch, manual, focusEntity, runId, nextCursor });
+            if (outcome.truncated) {
+                const ids = outcome.editableIds;
+                const half = Math.ceil(ids.length / 2);
+                const splitDepth = Number(batch.splitDepth ?? 0) + 1;
+                queue.unshift({ ...batch, ids: ids.slice(0, half), splitDepth }, { ...batch, ids: ids.slice(half), splitDepth });
+                continue;
+            }
             if (outcome.record) chunks.push(outcome.record);
             if (outcome.stopReason) {
                 stopped = outcome.stopReason;
@@ -1266,6 +1302,7 @@ export function createOptimizerRunner(deps) {
 
     function resetRetryMarkers() {
         runtime.markers.clear();
+        runtime.chunkCap = null;
     }
 
     function retryMarkerCount() {

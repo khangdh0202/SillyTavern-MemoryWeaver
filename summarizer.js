@@ -462,6 +462,10 @@ function protocol2FromPayload(payload) {
         };
     }
 
+/* v0.9.4: error prefix for a reply cut off before its block closed — the UI
+   matches "cut off" to explain the token limit. */
+export const TRUNCATED_REPLY_ERROR = 'reply was cut off before the end (completion token limit reached — usually long reasoning)';
+
 /**
  * Parses the optimizer output.
  * - Protocol 2 (payload has `"protocol":2`): strict envelope — batchId echo,
@@ -470,7 +474,8 @@ function protocol2FromPayload(payload) {
  *   empty arrays are a valid no_change (runner decides the outcome).
  * - Parse failure stays a failure — never mapped onto a patch.
  * Returns { ok, protocol: 2|'legacy'|null, batchId, outcome, patch,
- *           diagnostics: [], error? }.
+ *           diagnostics: [], error?, truncated? } — truncated: the reply was
+ *           cut off mid-block (v0.9.4).
  */
 export function parseOptimizerResponse(text, { batchId: expectedBatchId = null } = {}) {
     const raw = String(text ?? '');
@@ -488,12 +493,14 @@ export function parseOptimizerResponse(text, { batchId: expectedBatchId = null }
        A complete JSON payload is still usable. The LAST open tag is the
        truncated one (earlier ones are closed blocks above). */
     const openTags = [...raw.matchAll(/<\s*MEMORY[_-]?UPDATE\s*>/gi)];
+    let unclosedIndex = -1;
     if (openTags.length) {
         const lastOpen = openTags[openTags.length - 1];
         const tail = raw.slice(lastOpen.index + lastOpen[0].length);
         if (!/<\s*\/\s*MEMORY[_-]?UPDATE\s*>/i.test(tail)) {
             candidates.push(tail);
             blockCandidates.add(candidates.length - 1);
+            unclosedIndex = candidates.length - 1;
         }
     }
 
@@ -563,11 +570,20 @@ export function parseOptimizerResponse(text, { batchId: expectedBatchId = null }
         diagnostics.push('candidate had no add/update/delete keys');
     }
 
+    /* v0.9.4: an opening tag that is never closed AND whose tail is not a
+       complete JSON object = the reply was cut off (completion token limit,
+       usually a reasoning model thinking too long). Reported first — it is
+       the root cause even when an echoed template block was also rejected —
+       and flagged so the runner can retry with a smaller batch. */
+    const unclosed = unclosedIndex >= 0 ? parsedCandidates[unclosedIndex] : null;
+    const truncated = Boolean(unclosed && !unclosed.payload);
     /* A protocol-2 rejection is more specific than "no block found"; a block
        that exists but holds broken JSON reports the JSON error (v0.6.5). */
-    const error = lastReason
-        ?? (blockParseError !== null ? `invalid JSON in <MEMORY_UPDATE> block: ${blockParseError}` : 'missing <MEMORY_UPDATE> block');
-    return { ok: false, protocol: null, batchId: null, outcome: null, patch: null, scheduleAdd: [], scheduleResolve: [], clock: null, diagnostics, error };
+    const error = truncated
+        ? `${TRUNCATED_REPLY_ERROR} (${unclosed.parseError || 'incomplete JSON'})`
+        : lastReason
+            ?? (blockParseError !== null ? `invalid JSON in <MEMORY_UPDATE> block: ${blockParseError}` : 'missing <MEMORY_UPDATE> block');
+    return { ok: false, protocol: null, batchId: null, outcome: null, patch: null, scheduleAdd: [], scheduleResolve: [], clock: null, diagnostics, error, truncated };
 }
 
 /* =========================================================================
