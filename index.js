@@ -90,6 +90,9 @@ const DEFAULT_SETTINGS = {
     /* UI language: 'en' (default) | 'vi' | 'auto' (follow the SillyTavern
        locale). UI only — prompts sent to the AI are never translated. */
     uiLanguage: 'en',
+    /* UI complexity mode: 'simple' for new installs, 'advanced' for existing
+       users. Simple mode only hides expert controls — never disables features. */
+    uiMode: 'simple',
 };
 
 /* v0.9.0: "Siêu thông minh" preset — quality over token cost. The previous
@@ -159,9 +162,69 @@ function getSettings() {
        stable across calls (the old Object.assign built a fresh object and
        swapped extension_settings.memoryweaver on every read). */
     const current = extension_settings[MODULE_NAME];
+    /* Existing users who already have saved settings default to 'advanced';
+       fresh installs default to 'simple'. */
+    if (current && typeof current === 'object' && !Array.isArray(current) && Object.keys(current).length > 0 && current.uiMode === undefined) {
+        current.uiMode = 'advanced';
+    }
     const normalized = applyDefaultSettings(current ?? {}, DEFAULT_SETTINGS);
     if (current !== normalized) extension_settings[MODULE_NAME] = normalized;
     return normalized;
+}
+
+function isChatOpen(context = getContext()) {
+    return Boolean(context?.chatMetadata && context?.chatId);
+}
+
+function isApiOffline(context = getContext()) {
+    return context?.onlineStatus === 'no_connection';
+}
+
+function getCurrentModelName() {
+    try {
+        return String(getChatCompletionModel() ?? '').trim();
+    } catch {
+        return '';
+    }
+}
+
+/* Unified traffic-light health state shared by the chat bar chip, dashboard
+   header, and Extensions Manager slim launcher.
+   state: 'ok' (green) | 'warn' (amber) | 'error' (red) | 'idle' (gray). */
+function computeHealthStatus() {
+    const settings = getSettings();
+    const context = getContext();
+    if (!settings.enabled) {
+        return { state: 'idle', label: tr('Off'), tooltip: tr('Health: Off — click to inspect') };
+    }
+    const chatOpen = isChatOpen(context);
+    if (!chatOpen) {
+        if (settings.mode !== 'off' && isApiOffline(context)) {
+            return { state: 'warn', label: tr('No API connected'), tooltip: tr('Health: Not connected to an API — click for details') };
+        }
+        return { state: 'idle', label: tr('No chat open'), tooltip: tr('Health: Idle — open a chat to get started') };
+    }
+    const state = readState();
+    const chat = Array.isArray(context.chat) ? context.chat : [];
+    const lastFailed = state.lastResult && state.lastResult.outcome === 'failed';
+    if (!stateIntegrity.ok || lastFailed || Boolean(state.processing?.blocked)) {
+        return { state: 'error', label: tr('Error'), tooltip: tr('Health: Error — click for details') };
+    }
+    const offline = settings.mode !== 'off' && isApiOffline(context);
+    const overshoot = Number(state.processedMessages ?? 0) > chat.length;
+    const needsReview = state.processing?.status === 'needs_review' || overshoot;
+    const retrieval = isRetrievalEnabled() ? getRetrieverStatus() : null;
+    if (offline) {
+        return { state: 'warn', label: tr('No API connected'), tooltip: tr('Health: Not connected to an API — click for details') };
+    }
+    if (needsReview || retrieval?.status === 'error') {
+        return { state: 'warn', label: tr('Needs attention'), tooltip: tr('Health: Needs attention — click for details') };
+    }
+    return {
+        state: 'ok',
+        label: settings.mode === 'auto' ? tr('Healthy · Auto') : settings.mode === 'manual' ? tr('Healthy · On demand') : tr('Healthy · Manual'),
+        tooltip: tr('Health: OK — click to inspect'),
+    };
 }
 
 /* =========================================================================
@@ -1722,25 +1785,8 @@ async function restorePresetBackup() {
     toastr.info(`Memory Weaver: ${tr('restored the settings from before Super Smart mode.')}`, 'Memory Weaver');
 }
 
-/* Drawer controls are plain inputs — re-sync all of them after a preset. */
+/* Re-sync launcher controls, injection, badge and dashboard after a preset or bulk change. */
 function afterBulkSettingsChange() {
-    const settings = getSettings();
-    const chapters = chaptersSettings();
-    $('#mw_budget').val(settings.injectBudgetTokens);
-    $('#mw_input_budget').val(settings.optimizerInputBudgetTokens);
-    $('#mw_burst').val(settings.backlogMaxChunksPerRun);
-    $('#mw_max_entries').val(settings.maxEntries);
-    $('#mw_existing_max').val(settings.optimizerExistingMax);
-    $('#mw_recall_wait').val(settings.recallWaitMs);
-    $('#mw_dedupe_mode').val(settings.dedupeMode === 'near' ? 'near' : 'exact');
-    $('#mw_recall_enabled').prop('checked', Boolean(settings.retrieval?.enabled));
-    $('#mw_sched_auto').prop('checked', Boolean(settings.scheduleAuto?.enabled));
-    $('#mw_chapters_enabled').prop('checked', chapters.enabled);
-    $('#mw_chapters_every').val(chapters.everyMessages);
-    $('#mw_chapters_budget').val(chapters.budgetTokens);
-    $('#mw_consolidate_every').val(Math.max(0, Math.round(Number(settings.consolidation?.autoEvery)) || 0));
-    updateRecallStatusText();
-    updatePresetButton();
     updateInjection();
     syncSettingsControls();
     updateSendFormBadge();
@@ -1748,10 +1794,8 @@ function afterBulkSettingsChange() {
 }
 
 function updatePresetButton() {
-    const active = smartPresetActive();
-    const hasBackup = Boolean(getSettings().presetBackup);
-    $('#mw_smart_preset').toggleClass('mw-on', active).find('span').text(active ? tr('Super Smart: on') : tr('Turn on Super Smart mode'));
-    $('#mw_smart_restore').toggle(hasBackup);
+    updateSettingsSummary();
+    dashboard.requestRender();
 }
 
 /* v0.7.0: "Rà soát lại" — re-read the dirty range [dirtyFrom, cursor) so
@@ -2364,6 +2408,9 @@ const dashboard = createDashboard({
     getRetrieverStatus,
     isRetrievalEnabled,
     activeCharacterName,
+    getModelName: getCurrentModelName,
+    getHealthStatus: computeHealthStatus,
+    uiLanguageSettings: UI_LANGUAGE_SETTINGS,
     callGenericPopup,
     POPUP_TYPE,
     POPUP_RESULT,
@@ -2414,6 +2461,26 @@ const dashboard = createDashboard({
             setSettingAndRefresh(settings => { settings.injectBudgetTokens = Math.max(100, Math.min(4000, Math.round(Number(value) || 600))); });
             toastr.success(`Memory Weaver: ${tr('memory budget in the prompt = {n} tokens.', { n: getSettings().injectBudgetTokens })}`, 'Memory Weaver');
         },
+        setUiMode: (mode) => {
+            setSettingAndRefresh(settings => { settings.uiMode = mode === 'advanced' ? 'advanced' : 'simple'; });
+        },
+        setUiLanguage: (value) => {
+            getSettings().uiLanguage = UI_LANGUAGE_SETTINGS.includes(value) ? value : 'en';
+            saveSettingsDebounced();
+            applyUiLanguage();
+            rerenderSettingsDrawer();
+            updateSendFormBadge();
+            if (dashboard.isOpen()) dashboard.renderNow();
+        },
+        patchSettings: (mutator, { reinject = false, resync = false } = {}) => {
+            mutator(getSettings());
+            saveSettingsDebounced();
+            if (reinject) updateInjection();
+            if (resync && getSettings().retrieval?.enabled) scheduleSync();
+            syncSettingsControls();
+            updateSendFormBadge();
+            dashboard.requestRender();
+        },
     },
 });
 
@@ -2425,54 +2492,45 @@ function escapeHtml(value) {
     return String(value ?? '').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;');
 }
 
-/* v0.7.0: the settings drawer only holds SETTINGS. The memory viewer, the
-   manual add row and import/export moved into the dashboard (they used to be
-   duplicated here). A summary card at the top opens the dashboard. */
+/* Slim Extensions Manager launcher: full Settings live inside the Memory
+   Dashboard (Settings tab) so controls have full width. */
 function updateSettingsSummary() {
-    const node = document.querySelector('#mw_summary_text');
-    if (!node) return;
-    const settings = getSettings();
-    const state = readState();
-    const context = getContext();
-    const chatOpen = Boolean(context.chatMetadata && context.chatId);
-    const active = (state.schedule ?? []).filter(item => item.status === 'active').length;
-    const title = document.querySelector('#mw_summary_title');
-    if (title) title.textContent = chatOpen ? tr('This chat: {memories} · {appointments}', { memories: trn('{n} memory', '{n} memories', state.entries.length), appointments: trn('{n} pending appointment', '{n} pending appointments', active) }) : tr('No chat open');
-    const failed = state.lastResult && (state.lastResult.outcome === 'failed' || state.lastResult.outcome === 'conflict');
-    const review = state.processing?.status === 'needs_review' || Boolean(state.processing?.blocked);
-    let text;
-    let tone;
-    if (!settings.enabled) [text, tone] = [tr('Off'), 'muted'];
-    else if (!chatOpen) [text, tone] = [tr('Open a chat to start'), 'muted'];
-    else if (failed) [text, tone] = [tr('The last memory pass failed — open the dashboard to see why'), 'bad'];
-    else if (review) [text, tone] = [tr('Something needs attention — open the dashboard'), 'warn'];
-    else [text, tone] = [settings.mode === 'auto' ? tr('All good · remembering automatically') : settings.mode === 'manual' ? tr('All good · remembering on demand') : tr('Manual memories only'), 'ok'];
-    node.textContent = text;
-    node.className = `mw-summary-status mw-text-${tone}`;
-    const budgetLabel = document.querySelector('#mw_budget_value');
-    if (budgetLabel) budgetLabel.textContent = tr('~{n} tokens', { n: settings.injectBudgetTokens });
-    const thresholdLabel = document.querySelector('#mw_threshold_value');
-    if (thresholdLabel) thresholdLabel.textContent = trn('{n} message', '{n} messages', settings.threshold);
+    const pill = document.querySelector('#mw_launcher_health');
+    if (!pill) return;
+    const health = computeHealthStatus();
+    pill.className = `mw-launcher-pill mw-health-pill-${health.state}`;
+    pill.title = health.tooltip;
+    const dot = pill.querySelector('.mw-health-dot');
+    if (dot) dot.className = `mw-health-dot mw-health-${health.state}`;
+    const label = pill.querySelector('.mw-launcher-health-text');
+    if (label) label.textContent = health.label;
+    const meta = document.querySelector('#mw_launcher_meta');
+    if (meta) {
+        const context = getContext();
+        const chatOpen = isChatOpen(context);
+        if (!chatOpen) {
+            meta.textContent = tr('Open a chat to get started');
+        } else {
+            const state = readState();
+            const active = (state.schedule ?? []).filter(item => item.status === 'active').length;
+            meta.textContent = tr('This chat: {memories} · {appointments}', {
+                memories: trn('{n} memory', '{n} memories', state.entries.length),
+                appointments: trn('{n} pending appointment', '{n} pending appointments', active),
+            });
+        }
+    }
 }
 
 function updateRecallStatusText() {
-    const node = document.querySelector('#mw_recall_status');
-    if (!node) return;
-    const status = getRetrieverStatus();
-    const label = status.enabled
-        ? (status.status === 'ready' ? tr('ready · {documents}/{entries} indexed', { documents: status.documents, entries: status.entries }) : status.status === 'error' ? tr('error: {error}', { error: status.lastError }) : String(status.status ?? '—'))
-        : tr('off');
-    node.textContent = tr('Vector recall: {status}', { status: label });
+    /* Recall status now renders live inside the Dashboard Settings & Health tabs. */
+    updateSettingsSummary();
+    dashboard.requestRender();
 }
 
-/* Keep drawer controls in sync when a setting changes from the dashboard
-   (e.g. "Đặt 1000 token" or "Bật lại"). */
+/* Keep the slim launcher toggle & status pill in sync with Dashboard changes. */
 function syncSettingsControls() {
     const settings = getSettings();
     $('#mw_enabled').prop('checked', Boolean(settings.enabled));
-    $('#mw_inject').prop('checked', Boolean(settings.injectEnabled));
-    $('#mw_budget').val(settings.injectBudgetTokens);
-    $('#mw_sched_enabled').prop('checked', Boolean(settings.scheduleEnabled));
     updateSettingsSummary();
 }
 
@@ -2488,121 +2546,41 @@ function applyUiLanguage() {
     return setUiLanguage(resolveUiLanguage(getSettings().uiLanguage, locale));
 }
 
-/* Settings drawer markup. Every UI string goes through tr() and is escaped
-   (escapeHtml) because it lands in an HTML string. */
+/* Slim Extensions Manager launcher markup. Full settings live in the
+   Memory Dashboard's Settings tab. */
 function settingsDrawerHtml() {
     const settings = getSettings();
     const t = (text, params) => escapeHtml(tr(text, params));
-    const experimental = `<small class="mw-tag">${t('experimental')}</small>`;
-    const uiLanguage = UI_LANGUAGE_SETTINGS.includes(settings.uiLanguage) ? settings.uiLanguage : 'en';
     return `
     <div id="memoryweaver-settings" class="extension_settings">
         <div class="inline-drawer">
             <div class="inline-drawer-toggle inline-drawer-header">
-                <b>Memory Weaver</b>
+                <b><i class="fa-solid fa-brain fa-fw" aria-hidden="true"></i> Memory Weaver</b>
                 <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
             </div>
-            <div class="inline-drawer-content mw-settings">
-                <div class="mw-label-row mw-lang-row">
-                    <label for="mw_ui_language"><i class="fa-solid fa-language"></i> ${t('Language')}</label>
-                    <select id="mw_ui_language" class="text_pole">
-                        <option value="en" ${uiLanguage === 'en' ? 'selected' : ''}>English</option>
-                        <option value="vi" ${uiLanguage === 'vi' ? 'selected' : ''}>Tiếng Việt</option>
-                        <option value="auto" ${uiLanguage === 'auto' ? 'selected' : ''}>${t('Auto (follow SillyTavern)')}</option>
-                    </select>
+            <div class="inline-drawer-content mw-settings mw-launcher">
+                <p class="mw-launcher-desc">${t('Remembers key story facts, chapters, and schedules automatically.')}</p>
+                <div class="mw-launcher-row">
+                    <label class="checkbox_label mw-launcher-toggle">
+                        <input id="mw_enabled" type="checkbox" ${settings.enabled ? 'checked' : ''}>
+                        <span>${t('Enable Memory Weaver')}</span>
+                    </label>
+                    <button id="mw_launcher_health" type="button" class="mw-launcher-pill mw-health-pill-idle" title="${t('Health: Idle — open a chat to get started')}">
+                        <span class="mw-health-dot mw-health-idle"></span>
+                        <span class="mw-launcher-health-text">—</span>
+                    </button>
                 </div>
-                <div class="mw-summary">
-                    <div class="mw-summary-main">
-                        <div id="mw_summary_title" class="mw-summary-title">—</div>
-                        <div id="mw_summary_text" class="mw-summary-status">—</div>
-                    </div>
-                    <button id="mw_open_dashboard" type="button" class="menu_button mw-settings-primary"><i class="fa-solid fa-brain"></i><span>${t('Open dashboard')}</span></button>
+                <div id="mw_launcher_meta" class="mw-launcher-meta">—</div>
+                <div class="mw-launcher-actions">
+                    <button id="mw_open_dashboard" type="button" class="menu_button mw-settings-primary">
+                        <i class="fa-solid fa-brain"></i>
+                        <span>${t('Memory Dashboard')}</span>
+                    </button>
+                    <button id="mw_open_settings" type="button" class="menu_button mw-launcher-secondary">
+                        <i class="fa-solid fa-sliders"></i>
+                        <span>${t('Settings')}</span>
+                    </button>
                 </div>
-                <div class="mw-preset">
-                    <button id="mw_smart_preset" type="button" class="menu_button mw-preset-btn" title="${t('2000-token memory budget, 24k memory-pass budget, 300 memories, vector recall, near-duplicate blocking, AI-written appointments, a chapter summary every 80 messages, automatic memory merge every 5 passes')}"><i class="fa-solid fa-bolt"></i><span>${t('Turn on Super Smart mode')}</span></button>
-                    <button id="mw_smart_restore" type="button" class="menu_button" style="display:none">${t('Restore previous settings')}</button>
-                    <small class="mw-settings-hint">${t('Quality over cost: the AI sees more memories, gets a story summary and duplicates are cleaned up automatically. Uses more tokens per turn.')}</small>
-                </div>
-
-                <div class="mw-settings-section">${t('Basics')}</div>
-                <label class="checkbox_label">
-                    <input id="mw_enabled" type="checkbox" ${settings.enabled ? 'checked' : ''}>
-                    <span>${t('Enable Memory Weaver')}</span>
-                </label>
-                <label for="mw_mode">${t('How memories are made')}</label>
-                <select id="mw_mode" class="text_pole">
-                    <option value="auto" ${settings.mode === 'auto' ? 'selected' : ''}>${t('Automatic — the AI records memories every N messages')}</option>
-                    <option value="manual" ${settings.mode === 'manual' ? 'selected' : ''}>${t('On demand — runs only when you press "Remember now"')}</option>
-                    <option value="off" ${settings.mode === 'off' ? 'selected' : ''}>${t('Manual only — the AI never writes memories')}</option>
-                </select>
-                <label for="mw_threshold" class="mw-label-row"><span>${t('Remember every')}</span><b id="mw_threshold_value"></b></label>
-                <input id="mw_threshold" type="range" min="5" max="100" step="1" value="${escapeHtml(settings.threshold)}">
-                <label class="checkbox_label">
-                    <input id="mw_inject" type="checkbox" ${settings.injectEnabled ? 'checked' : ''}>
-                    <span>${t('Add memories to the prompt')}</span>
-                </label>
-                <label for="mw_budget" class="mw-label-row"><span>${t('Memory budget in the prompt')}</span><b id="mw_budget_value"></b></label>
-                <input id="mw_budget" type="range" min="100" max="4000" step="50" value="${escapeHtml(settings.injectBudgetTokens)}">
-                <small class="mw-settings-hint">${t('Higher = the AI remembers more facts but uses more tokens every turn. See what the AI gets on the dashboard\'s "In prompt" tab.')}</small>
-
-                <div class="mw-settings-section">${t('Features')}</div>
-                <label class="checkbox_label">
-                    <input id="mw_chapters_enabled" type="checkbox" ${chaptersSettings().enabled ? 'checked' : ''}>
-                    <span>${t('Story chapters — the AI writes a "story so far" summary and adds it to the prompt')}</span>
-                </label>
-                <div class="mw-indent mw-settings-grid">
-                    <label for="mw_chapters_every">${t('Messages per chapter (approx.)')}</label>
-                    <input id="mw_chapters_every" class="text_pole" type="number" min="20" max="400" step="10" value="${escapeHtml(chaptersSettings().everyMessages)}">
-                    <label for="mw_chapters_budget">${t('Tokens for the summary block')}</label>
-                    <input id="mw_chapters_budget" class="text_pole" type="number" min="100" max="4000" step="50" value="${escapeHtml(chaptersSettings().budgetTokens)}">
-                </div>
-                <label class="checkbox_label">
-                    <input id="mw_sched_enabled" type="checkbox" ${settings.scheduleEnabled ? 'checked' : ''}>
-                    <span>${t('Schedule — remind the AI of appointments / future events')}</span>
-                </label>
-                <label class="checkbox_label mw-indent">
-                    <input id="mw_sched_auto" type="checkbox" ${settings.scheduleAuto?.enabled ? 'checked' : ''}>
-                    <span>${t('Let the AI add appointments while remembering')} ${experimental}</span>
-                </label>
-                <label class="checkbox_label mw-indent">
-                    <input id="mw_sched_auto_miss" type="checkbox" ${settings.scheduleAuto?.autoMiss ? 'checked' : ''}>
-                    <span>${t('Mark long-overdue appointments as "missed" automatically (needs the option above)')}</span>
-                </label>
-                <label class="checkbox_label">
-                    <input id="mw_recall_enabled" type="checkbox" ${settings.retrieval?.enabled ? 'checked' : ''}>
-                    <span>${t('Vector recall — find older memories about the current topic')} ${experimental}</span>
-                </label>
-                <div class="mw-indent mw-label-row">
-                    <small id="mw_recall_status" aria-live="polite">${t('Vector recall: {status}', { status: tr('off') })}</small>
-                    <button id="mw_vindex_sync" type="button" class="menu_button" title="${t('Rebuild the vector index of this chat')}">${t('Resync')}</button>
-                </div>
-
-                <details class="mw-settings-advanced">
-                    <summary>${t('Advanced')}</summary>
-                    <label for="mw_input_budget">${t('Token budget per memory pass (2000–32000)')}</label>
-                    <input id="mw_input_budget" class="text_pole" type="number" min="2000" max="32000" step="500" value="${escapeHtml(settings.optimizerInputBudgetTokens)}">
-                    <label for="mw_burst">${t('Max chunks processed per pass (1–10)')}</label>
-                    <input id="mw_burst" class="text_pole" type="number" min="1" max="10" step="1" value="${escapeHtml(settings.backlogMaxChunksPerRun)}">
-                    <label for="mw_max_entries">${t('Max memories per chat (20–500)')}</label>
-                    <input id="mw_max_entries" class="text_pole" type="number" min="20" max="500" step="10" value="${escapeHtml(settings.maxEntries)}">
-                    <label for="mw_sched_budget">${t('Max tokens for the schedule block')}</label>
-                    <input id="mw_sched_budget" class="text_pole" type="number" min="40" max="400" step="10" value="${escapeHtml(settings.scheduleBudgetTokens)}">
-                    <label for="mw_sched_cap">${t('Max pending appointments per chat')}</label>
-                    <input id="mw_sched_cap" class="text_pole" type="number" min="5" max="100" step="5" value="${escapeHtml(settings.maxScheduleActive)}">
-                    <label for="mw_existing_max">${t('Existing memories the AI reviews per pass (50–300)')}</label>
-                    <input id="mw_existing_max" class="text_pole" type="number" min="50" max="300" step="10" value="${escapeHtml(settings.optimizerExistingMax ?? 150)}">
-                    <label for="mw_consolidate_every">${t('Let the AI merge & clean up memories every N automatic passes (0 = manual only)')}</label>
-                    <input id="mw_consolidate_every" class="text_pole" type="number" min="0" max="50" step="1" value="${escapeHtml(Math.max(0, Math.round(Number(settings.consolidation?.autoEvery)) || 0))}">
-                    <label for="mw_recall_wait">${t('Wait for vector recall before the AI replies (ms, 0 = never wait)')}</label>
-                    <input id="mw_recall_wait" class="text_pole" type="number" min="0" max="5000" step="100" value="${escapeHtml(settings.recallWaitMs ?? 1500)}">
-                    <label for="mw_dedupe_mode">${t('Duplicate blocking when adding memories')}</label>
-                    <select id="mw_dedupe_mode" class="text_pole">
-                        <option value="exact" ${settings.dedupeMode === 'near' ? '' : 'selected'}>${t('Exact — blocks identical text only')}</option>
-                        <option value="near" ${settings.dedupeMode === 'near' ? 'selected' : ''}>${t('Near — also blocks rephrased sentences (experimental)')}</option>
-                    </select>
-                    <label for="mw_prompt">${t('Custom system prompt for memory passes (empty = default)')}</label>
-                    <textarea id="mw_prompt" class="text_pole" rows="4" spellcheck="false">${escapeHtml(settings.promptOverride)}</textarea>
-                </details>
             </div>
         </div>
     </div>`;
@@ -2613,184 +2591,33 @@ function addSettingsUI() {
     bindSettingsDrawer();
 }
 
-/* Language switch: rebuild the drawer in place (same position, same open
-   state of the drawer and of "Advanced"), then re-bind its handlers. */
+/* Language switch: rebuild the slim launcher in place, preserving open state. */
 function rerenderSettingsDrawer() {
     const old = $('#memoryweaver-settings');
     if (!old.length) return;
-    /* Not :visible — the Extensions panel itself may be hidden. ST marks an
-       open drawer with the `up` icon class / an inline display:block. */
     const oldContent = old.find('.inline-drawer-content').first();
     const wasOpen = old.find('.inline-drawer-icon').first().hasClass('up') || oldContent.css('display') === 'block';
-    const advancedOpen = Boolean(old.find('details.mw-settings-advanced').prop('open'));
     const fresh = $(settingsDrawerHtml());
     if (wasOpen) {
         fresh.find('.inline-drawer-content').first().css('display', 'block');
         fresh.find('.inline-drawer-icon').first().removeClass('down fa-circle-chevron-down').addClass('up fa-circle-chevron-up');
     }
-    if (advancedOpen) fresh.find('details.mw-settings-advanced').prop('open', true);
     old.replaceWith(fresh);
     bindSettingsDrawer();
-    updateRecallStatusText();
 }
 
 function bindSettingsDrawer() {
-    $('#mw_ui_language').on('change', function () {
-        const value = String($(this).val());
-        getSettings().uiLanguage = UI_LANGUAGE_SETTINGS.includes(value) ? value : 'en';
-        saveSettingsDebounced();
-        applyUiLanguage();
-        rerenderSettingsDrawer();
-        updateSendFormBadge();
-        if (dashboard.isOpen()) dashboard.requestRender();
-        $('#mw_ui_language').trigger('focus');
-    });
-
-    /* v0.8: number fields commit on `change` (blur/Enter), never per
-       keystroke — typing "300" into "max memories" used to pass through 20
-       and the next commit's retention evicted everything above it, forever.
-       Range sliders keep live `input`. Empty/NaN is ignored, never clamped. */
-    const bindNumber = (selector, key, min, max, after) => {
-        const eventName = $(selector).attr('type') === 'range' ? 'input' : 'change';
-        $(selector).on(eventName, function () {
-            const raw = String($(this).val() ?? '').trim();
-            const value = Number(raw);
-            if (!raw || !Number.isFinite(value)) {
-                $(this).val(getSettings()[key]);
-                return;
-            }
-            if (key === 'maxEntries' && Math.round(value) < readState().entries.length && Math.round(value) < Number(getSettings().maxEntries)) {
-                toastr.warning(`Memory Weaver: ${tr('this chat has {count} memories — a limit of {cap} will trim the less important ones at the next write (locked/pinned ones are kept).', { count: readState().entries.length, cap: Math.max(min, Math.round(value)) })}`, 'Memory Weaver', { timeOut: 8000 });
-            }
-            getSettings()[key] = Math.max(min, Math.min(max, Math.round(value)));
-            saveSettingsDebounced();
-            updatePresetButton();
-            after?.();
-        });
-    };
-    const settingsChanged = () => {
-        updatePresetButton();
-        updateSettingsSummary();
-        updateSendFormBadge();
-        dashboard.requestRender();
-    };
-
     $('#mw_open_dashboard').on('click', () => showMemoriesPopup());
+    $('#mw_open_settings').on('click', () => showMemoriesPopup('settings'));
+    $('#mw_launcher_health').on('click', () => showMemoriesPopup('health'));
     $('#mw_enabled').on('change', function () {
         getSettings().enabled = Boolean($(this).prop('checked'));
         saveSettingsDebounced();
         updateInjection();
-        settingsChanged();
-    });
-    $('#mw_mode').on('change', function () {
-        getSettings().mode = String($(this).val());
-        saveSettingsDebounced();
-        settingsChanged();
-    });
-    bindNumber('#mw_threshold', 'threshold', 5, 100, settingsChanged);
-    bindNumber('#mw_input_budget', 'optimizerInputBudgetTokens', 2000, 32000);
-    bindNumber('#mw_burst', 'backlogMaxChunksPerRun', 1, 10);
-    bindNumber('#mw_max_entries', 'maxEntries', 20, 500, settingsChanged);
-    $('#mw_inject').on('change', function () {
-        getSettings().injectEnabled = Boolean($(this).prop('checked'));
-        saveSettingsDebounced();
-        updateInjection();
-        settingsChanged();
-    });
-    bindNumber('#mw_budget', 'injectBudgetTokens', 100, 4000, () => {
-        updateInjection();
-        settingsChanged();
-    });
-    $('#mw_sched_enabled').on('change', function () {
-        getSettings().scheduleEnabled = Boolean($(this).prop('checked'));
-        saveSettingsDebounced();
-        updateInjection();
-        settingsChanged();
-    });
-    bindNumber('#mw_sched_budget', 'scheduleBudgetTokens', 40, 400, updateInjection);
-    bindNumber('#mw_sched_cap', 'maxScheduleActive', 5, 100);
-    bindNumber('#mw_existing_max', 'optimizerExistingMax', 50, 300);
-    bindNumber('#mw_recall_wait', 'recallWaitMs', 0, 5000);
-    /* Nested settings (chapters / consolidation) — same change-only rule. */
-    const bindNested = (selector, group, key, min, max, after) => {
-        $(selector).on('change', function () {
-            const raw = String($(this).val() ?? '').trim();
-            const value = Number(raw);
-            const current = getSettings()[group] ?? {};
-            if (!raw || !Number.isFinite(value)) {
-                $(this).val(current[key]);
-                return;
-            }
-            getSettings()[group] = { ...current, [key]: Math.max(min, Math.min(max, Math.round(value))) };
-            saveSettingsDebounced();
-            after?.();
-        });
-    };
-    bindNested('#mw_chapters_every', 'chapters', 'everyMessages', 20, 400, () => dashboard.requestRender());
-    bindNested('#mw_chapters_budget', 'chapters', 'budgetTokens', 100, 4000, updateInjection);
-    bindNested('#mw_consolidate_every', 'consolidation', 'autoEvery', 0, 50);
-    $('#mw_chapters_enabled').on('change', function () {
-        getSettings().chapters = { ...(getSettings().chapters ?? {}), enabled: Boolean($(this).prop('checked')) };
-        saveSettingsDebounced();
-        updateInjection();
+        updateSettingsSummary();
+        updateSendFormBadge();
         dashboard.requestRender();
-        updatePresetButton();
     });
-    $('#mw_smart_preset').on('click', async () => {
-        if (smartPresetActive()) return;
-        /* Plain-text body (popup content is HTML) — pre-line keeps the list. */
-        const presetInfo = document.createElement('div');
-        presetInfo.style.whiteSpace = 'pre-line';
-        presetInfo.style.textAlign = 'left';
-        presetInfo.textContent = tr('Turn on Super Smart mode?\n\n• Memory budget in the prompt: 2000 tokens\n• Budget per memory pass: 24000 tokens, 4 chunks per pass\n• Up to 300 memories; the AI reviews 250 existing memories per pass\n• Vector recall + waits up to 2 seconds for recall before the AI replies\n• Near-duplicate blocking; the AI adds appointments itself\n• A chapter summary every 80 messages (1000 tokens)\n• The AI merges & cleans up memories every 5 passes\n\nUses more tokens. A button restores your previous settings.');
-        const ok = await callGenericPopup(presetInfo, POPUP_TYPE.CONFIRM);
-        if (ok === POPUP_RESULT.AFFIRMATIVE) applySmartPreset();
-    });
-    $('#mw_smart_restore').on('click', () => restorePresetBackup());
-    updatePresetButton();
-    $('#mw_sched_auto').on('change', function () {
-        getSettings().scheduleAuto = { ...(getSettings().scheduleAuto ?? {}), enabled: Boolean($(this).prop('checked')) };
-        saveSettingsDebounced();
-        settingsChanged();
-    });
-    $('#mw_sched_auto_miss').on('change', function () {
-        getSettings().scheduleAuto = { ...(getSettings().scheduleAuto ?? {}), autoMiss: Boolean($(this).prop('checked')) };
-        saveSettingsDebounced();
-    });
-    $('#mw_recall_enabled').on('change', function () {
-        getSettings().retrieval.enabled = Boolean($(this).prop('checked'));
-        saveSettingsDebounced();
-        updateRecallStatusText();
-        updateInjection();
-        if (getSettings().retrieval.enabled) scheduleSync();
-        settingsChanged();
-    });
-    window.setTimeout(updateRecallStatusText, 2000);
-    $('#mw_dedupe_mode').on('change', function () {
-        getSettings().dedupeMode = String($(this).val()) === 'near' ? 'near' : 'exact';
-        saveSettingsDebounced();
-    });
-    $('#mw_prompt').on('input', function () {
-        getSettings().promptOverride = String($(this).val());
-        saveSettingsDebounced();
-    });
-    $('#mw_vindex_sync').on('click', async () => {
-        if (!getSettings().retrieval.enabled) {
-            toastr.info(`Memory Weaver: ${tr('turn on "Vector recall" before syncing.')}`, 'Memory Weaver');
-            return;
-        }
-        const $btn = $('#mw_vindex_sync');
-        if ($btn.prop('disabled')) return;
-        $btn.prop('disabled', true).addClass('mw-busy');
-        try {
-            const ok = await syncIndex({ force: true });
-            toastr[ok ? 'success' : 'warning'](`Memory Weaver: ${ok ? tr('vector index synced.') : tr('vector index sync failed (see the Console, F12).')}`, 'Memory Weaver');
-        } finally {
-            $btn.prop('disabled', false).removeClass('mw-busy');
-        }
-        updateRecallStatusText();
-    });
-
     updateSettingsSummary();
 }
 
@@ -3039,6 +2866,7 @@ function sendFormState() {
     const settings = getSettings();
     const state = readState();
     const context = getContext();
+    const chatOpen = isChatOpen(context);
     const chat = Array.isArray(context.chat) ? context.chat : [];
     const rawTotal = chat.length;
     const cursor = Math.max(0, Math.min(Number(state.processedMessages ?? 0), rawTotal));
@@ -3047,59 +2875,87 @@ function sendFormState() {
     const covered = countedPrefix[cursor];
     const pending = total - covered;
     const threshold = Math.max(1, Number(settings.threshold ?? 20));
-    const ready = settings.enabled && settings.mode === 'auto' && pending >= threshold;
+    const ready = chatOpen && settings.enabled && settings.mode === 'auto' && pending >= threshold;
     let scheduleDue = 0;
-    for (const item of state.schedule ?? []) {
-        if (item.status !== 'active') continue;
-        const urgency = scheduleStateOf(item, scheduleContext(state));
-        if (urgency === 'due' || urgency === 'overdue') scheduleDue++;
+    if (chatOpen) {
+        for (const item of state.schedule ?? []) {
+            if (item.status !== 'active') continue;
+            const urgency = scheduleStateOf(item, scheduleContext(state));
+            if (urgency === 'due' || urgency === 'overdue') scheduleDue++;
+        }
     }
     /* v0.8: red "lỗi" only for real failures; a needs_review after an edit
        (common in RP: swipes/edits) is amber "cần xem"; a conflict is
        requeued automatically and shows nothing. */
-    const lastFailed = state.lastResult && state.lastResult.outcome === 'failed';
-    const needsAttention = !stateIntegrity.ok || lastFailed || Boolean(state.processing?.blocked);
-    const needsReview = state.processing?.status === 'needs_review' || state.processing?.status === 'legacy_unverified' || Number(state.processedMessages ?? 0) > chat.length;
-    return { settings, state, total, covered, pending, threshold, ready, scheduleDue, lastFailed, needsAttention, needsReview };
+    const lastFailed = chatOpen && state.lastResult && state.lastResult.outcome === 'failed';
+    const needsAttention = chatOpen && (!stateIntegrity.ok || lastFailed || Boolean(state.processing?.blocked));
+    const needsReview = chatOpen && (state.processing?.status === 'needs_review' || state.processing?.status === 'legacy_unverified' || Number(state.processedMessages ?? 0) > chat.length);
+    const health = computeHealthStatus();
+    return { settings, state, chatOpen, total, covered, pending, threshold, ready, scheduleDue, lastFailed, needsAttention, needsReview, health };
 }
 
 function updateSendFormBadge() {
     const button = document.getElementById('memoryweaver_button');
     if (!button) return;
     const info = sendFormState();
-    const { settings } = info;
+    const { settings, health } = info;
     let mode = 'normal';
     let badge = settings.mode === 'auto' ? `${Math.min(info.pending, info.threshold)}/${info.threshold}` : tr('{n} waiting', { n: info.pending });
+    let badgeTitle = '';
     let title = `Memory Weaver — ${tr('remembered {covered}/{total} messages', { covered: info.covered, total: info.total })}`;
     if (!settings.enabled) {
         mode = 'off';
         badge = tr('off');
+        badgeTitle = tr('Memory Weaver is off');
         title = `Memory Weaver — ${tr('off')}`;
+    } else if (!info.chatOpen) {
+        mode = 'normal';
+        badge = '—';
+        badgeTitle = tr('Open a chat to get started');
+        title = `Memory Weaver — ${tr('Open a chat to get started')}`;
     } else if (optimizerRunning || backlogRun.active) {
         mode = 'running';
         badge = backlogRun.active ? tr('saving… ({n})', { n: backlogRun.done }) : tr('saving…');
+        badgeTitle = tr('Remembering…');
         title = `Memory Weaver — ${tr('remembering')}`;
     } else if (info.needsAttention) {
         mode = 'error';
         badge = tr('error');
+        badgeTitle = tr('Something needs attention (click to inspect)');
         title = `Memory Weaver — ${tr('something needs attention (click to see)')}`;
     } else if (info.needsReview) {
         mode = 'review';
         badge = tr('review');
+        badgeTitle = tr('History was edited after it was remembered');
         title = `Memory Weaver — ${tr('history was edited after it was remembered (click to see)')}`;
     } else if (info.scheduleDue) {
         mode = 'sched';
         badge = tr('{n} due', { n: info.scheduleDue });
-        title = `Memory Weaver — ${trn('{n} appointment due', '{n} appointments due', info.scheduleDue)}`;
+        badgeTitle = trn('{n} appointment due', '{n} appointments due', info.scheduleDue);
+        title = `Memory Weaver — ${badgeTitle}`;
     } else if (info.ready) {
         mode = 'ready';
         badge = tr('ready');
-        title = `Memory Weaver — ${tr('{n} messages reached — memories will be recorded after the next AI reply', { n: info.threshold })}`;
+        badgeTitle = tr('{n} messages reached — memories will be recorded after the next AI reply', { n: info.threshold });
+        title = `Memory Weaver — ${badgeTitle}`;
     } else if (settings.mode === 'auto') {
-        title += ` · ${trn('{n} message until the next memory pass', '{n} messages until the next memory pass', Math.max(0, info.threshold - info.pending))}`;
+        const remaining = Math.max(0, info.threshold - info.pending);
+        badgeTitle = trn('Next memory pass in {n} message', 'Next memory pass in {n} messages', remaining);
+        title += ` · ${badgeTitle}`;
+    } else {
+        badgeTitle = trn('{n} message waiting for Remember now', '{n} messages waiting for Remember now', info.pending);
+    }
+    const dotNode = button.querySelector('.mw-health-dot');
+    if (dotNode) {
+        dotNode.className = `mw-health-dot mw-health-${health.state}`;
+        dotNode.title = health.tooltip;
+        dotNode.setAttribute('aria-label', health.tooltip);
     }
     const badgeNode = button.querySelector('.mw-sendform-badge');
-    if (badgeNode) badgeNode.textContent = badge;
+    if (badgeNode) {
+        badgeNode.textContent = badge;
+        badgeNode.title = badgeTitle || title;
+    }
     for (const name of ['off', 'running', 'error', 'review', 'sched', 'ready']) button.classList.toggle(`mw-${name}`, mode === name);
     button.dataset.mwTarget = mode === 'error' || mode === 'review' ? 'health' : mode === 'sched' ? 'schedule' : '';
     button.title = title;
@@ -3117,6 +2973,21 @@ function ensureSendFormButton() {
         button.className = 'menu_button mw-sendform-btn';
         button.tabIndex = 0;
         button.setAttribute('role', 'button');
+        const dot = document.createElement('span');
+        dot.className = 'mw-health-dot mw-health-idle';
+        dot.setAttribute('role', 'button');
+        dot.tabIndex = 0;
+        dot.addEventListener('click', (event) => {
+            event.stopPropagation();
+            showMemoriesPopup('health');
+        });
+        dot.addEventListener('keydown', (event) => {
+            if (event.key === 'Enter' || event.key === ' ') {
+                event.preventDefault();
+                event.stopPropagation();
+                showMemoriesPopup('health');
+            }
+        });
         const icon = document.createElement('i');
         icon.className = 'fa-solid fa-brain';
         const label = document.createElement('span');
@@ -3124,7 +2995,7 @@ function ensureSendFormButton() {
         label.textContent = 'Memory';
         const badge = document.createElement('span');
         badge.className = 'mw-sendform-badge';
-        button.append(icon, label, badge);
+        button.append(dot, icon, label, badge);
         const openFromButton = () => showMemoriesPopup(button.dataset.mwTarget || null);
         button.addEventListener('click', openFromButton);
         button.addEventListener('keydown', event => {
@@ -3162,6 +3033,28 @@ function initSendFormButton() {
    (e.g. a reload of the extension settings group); a second run would
    duplicate every listener and bus subscription. */
 let initialized = false;
+/* M3: show the "Try Remember now" first-run hint at most once per chat. */
+const firstMemoryHintShown = new Set();
+
+function maybeShowFirstMemoryHint() {
+    const context = getContext();
+    if (!isChatOpen(context) || isApiOffline(context)) return;
+    const settings = getSettings();
+    if (!settings.enabled || settings.mode === 'off') return;
+    const chatKey = String(context.chatId ?? '');
+    if (!chatKey || firstMemoryHintShown.has(chatKey)) return;
+    const state = readState();
+    if (state.entries.length > 0 || state.lastRun) return;
+    const info = sendFormState();
+    if (info.pending >= 6 && info.pending < info.threshold) {
+        firstMemoryHintShown.add(chatKey);
+        toastr.info(
+            tr('You have {n} messages in this chat — click here and try "Remember now" to see your first memories.', { n: info.pending }),
+            'Memory Weaver',
+            { timeOut: 8000, onclick: () => showMemoriesPopup('memories') },
+        );
+    }
+}
 
 jQuery(() => {
     if (initialized) {
@@ -3231,6 +3124,7 @@ jQuery(() => {
         void refreshRecall();
         maybeAutoRun();
         updateSendFormBadge();
+        maybeShowFirstMemoryHint();
     });
     eventSource.on(event_types.MESSAGE_SENT, (messageId) => {
         if (!Number.isInteger(messageId)) return;
@@ -3344,6 +3238,19 @@ jQuery(() => {
             console.warn('[Memory Weaver] Vector purge for the deleted chat failed:', error);
         }
     });
+    for (const apiEvent of [
+        event_types.ONLINE_STATUS_CHANGED,
+        event_types.MAIN_API_CHANGED,
+        event_types.CONNECTION_PROFILE_LOADED,
+    ]) {
+        if (apiEvent) {
+            eventSource.on(apiEvent, () => {
+                updateSendFormBadge();
+                updateSettingsSummary();
+                dashboard.requestRender();
+            });
+        }
+    }
     eventSource.on(event_types.APP_READY, () => {
         updateInjection();
         ensureSendFormButton();

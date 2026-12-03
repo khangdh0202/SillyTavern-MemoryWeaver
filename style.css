@@ -41,22 +41,24 @@
     align-items: center;
     gap: 7px;
     margin: 6px;
-    padding: 5px 10px;
-    border-radius: 9px;
+    padding: 6px 12px;
+    border-radius: 999px;
     line-height: 1.1;
     font-weight: 600;
     cursor: pointer;
     user-select: none;
-    border: 1px solid var(--SmartThemeBorderColor);
+    border: 1px solid color-mix(in srgb, var(--mw-accent) 32%, transparent);
     background: var(--black30a);
     color: var(--mw-text);
+    box-shadow: 0 0 10px color-mix(in srgb, var(--mw-accent) 14%, transparent);
     transition: border-color 0.2s, box-shadow 0.2s, filter 0.2s;
 }
 
 #memoryweaver_button:hover,
 #memoryweaver_button:focus-visible {
-    filter: brightness(1.15);
-    border-color: var(--mw-accent);
+    filter: brightness(1.12);
+    border-color: color-mix(in srgb, var(--mw-accent) 72%, transparent);
+    box-shadow: 0 0 14px color-mix(in srgb, var(--mw-accent) 28%, transparent);
 }
 
 #memoryweaver_button .fa-brain {
@@ -1616,4 +1618,402 @@
 
 .mw-popup .mw-menu-panel {
     max-width: calc(100vw - 32px);
+}
+
+/* ===========================================================================
+ * Unified traffic-light health indicator (chat chip, header, launcher)
+ * ========================================================================= */
+
+.mw-health-dot {
+    display: inline-block;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    flex-shrink: 0;
+    cursor: pointer;
+    box-shadow: 0 0 6px currentColor;
+    transition: transform 0.15s, box-shadow 0.15s;
+}
+
+.mw-health-dot:hover,
+.mw-health-dot:focus-visible {
+    transform: scale(1.25);
+    outline: none;
+}
+
+.mw-health-ok {
+    background: #4ade80;
+    color: rgba(74, 222, 128, 0.6);
+}
+
+.mw-health-warn {
+    background: #fbbf24;
+    color: rgba(251, 191, 36, 0.6);
+}
+
+.mw-health-error {
+    background: #f87171;
+    color: rgba(248, 113, 113, 0.65);
+}
+
+.mw-health-idle {
+    background: #9ca3af;
+    color: transparent;
+    box-shadow: none;
+}
+
+.mw-popup .mw-health-dot-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 24px;
+    height: 24px;
+    padding: 0;
+    margin: 0;
+    border-radius: 999px;
+    border: 1px solid var(--mw-line);
+    background: var(--mw-faint);
+    cursor: pointer;
+    transition: border-color 0.15s, background 0.15s;
+}
+
+.mw-popup .mw-health-dot-btn:hover,
+.mw-popup .mw-health-dot-btn:focus-visible {
+    background: var(--mw-faint-2);
+    border-color: var(--mw-line-strong);
+    outline: none;
+}
+
+/* ===========================================================================
+ * Slim launcher in Extensions Manager
+ * ========================================================================= */
+
+#memoryweaver-settings .mw-launcher {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding-top: 6px;
+}
+
+#memoryweaver-settings .mw-launcher-desc {
+    margin: 0;
+    font-size: 0.86em;
+    color: var(--mw-muted);
+    line-height: 1.4;
+}
+
+#memoryweaver-settings .mw-launcher-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+#memoryweaver-settings .mw-launcher-toggle {
+    margin: 0;
+}
+
+#memoryweaver-settings .mw-launcher-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 3px 10px;
+    border-radius: 999px;
+    border: 1px solid var(--mw-line);
+    background: var(--mw-faint);
+    color: var(--mw-text);
+    font-size: 0.8em;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background 0.15s, border-color 0.15s;
+}
+
+#memoryweaver-settings .mw-launcher-pill:hover {
+    background: var(--mw-faint-2);
+}
+
+#memoryweaver-settings .mw-health-pill-ok {
+    border-color: color-mix(in srgb, var(--mw-ok) 35%, transparent);
+    color: var(--mw-ok-text);
+}
+
+#memoryweaver-settings .mw-health-pill-warn {
+    border-color: color-mix(in srgb, var(--mw-warn) 40%, transparent);
+    color: var(--mw-warn-text);
+}
+
+#memoryweaver-settings .mw-health-pill-error {
+    border-color: color-mix(in srgb, var(--mw-bad) 45%, transparent);
+    color: var(--mw-bad-text);
+}
+
+#memoryweaver-settings .mw-health-pill-idle {
+    color: var(--mw-muted);
+}
+
+#memoryweaver-settings .mw-launcher-meta {
+    font-size: 0.82em;
+    color: var(--mw-muted);
+}
+
+#memoryweaver-settings .mw-launcher-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+#memoryweaver-settings .mw-launcher-actions .mw-settings-primary {
+    flex: 1 1 auto;
+    justify-content: center;
+}
+
+#memoryweaver-settings .mw-launcher-secondary {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    white-space: nowrap;
+}
+
+/* ===========================================================================
+ * Memories list legend (M5) & first-time hint (M3)
+ * ========================================================================= */
+
+.mw-popup .mw-list-legend {
+    padding: 2px 0 6px;
+    font-size: 0.8em;
+    color: var(--mw-muted);
+    border-bottom: 1px dashed var(--mw-line);
+}
+
+.mw-popup .mw-first-hint {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    flex-wrap: wrap;
+    margin-top: 8px;
+    padding: 10px 14px;
+    border-radius: 10px;
+    border: 1px dashed color-mix(in srgb, var(--mw-accent) 45%, transparent);
+    background: color-mix(in srgb, var(--mw-accent) 8%, transparent);
+    color: var(--mw-text);
+    font-size: 0.88em;
+}
+
+/* ===========================================================================
+ * Dashboard Settings tab (Simple / Advanced modes, M4, M6)
+ * ========================================================================= */
+
+.mw-popup .mw-settings-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+}
+
+.mw-popup .mw-settings-title {
+    font-size: 1.05em;
+    font-weight: 700;
+}
+
+.mw-popup .mw-settings-card {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.mw-popup .mw-settings-card > .mw-section-title {
+    margin-top: 0;
+}
+
+.mw-popup .mw-setting-check {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    cursor: pointer;
+    line-height: 1.4;
+}
+
+.mw-popup .mw-setting-check input[type='checkbox'] {
+    margin: 3px 0 0;
+    accent-color: var(--mw-accent);
+    flex-shrink: 0;
+}
+
+.mw-popup .mw-setting-indent {
+    margin-left: 24px;
+}
+
+.mw-popup .mw-setting-field {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+}
+
+.mw-popup .mw-setting-label {
+    font-size: 0.88em;
+    color: var(--mw-text);
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.mw-popup .mw-setting-inline {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+}
+
+.mw-popup .mw-select-auto {
+    width: auto;
+    min-width: 180px;
+}
+
+.mw-popup .mw-range-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+
+.mw-popup .mw-range {
+    width: 100%;
+    accent-color: var(--mw-accent);
+    margin: 2px 0;
+}
+
+.mw-popup .mw-api-info {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    padding: 8px 12px;
+    border-radius: 9px;
+    border: 1px solid var(--mw-line);
+    background: var(--black30a);
+    font-size: 0.85em;
+    color: var(--mw-muted);
+}
+
+.mw-popup .mw-api-info i {
+    color: var(--mw-accent-text);
+    flex-shrink: 0;
+}
+
+.mw-popup .mw-api-offline {
+    border-color: color-mix(in srgb, var(--mw-warn) 45%, transparent);
+    background: color-mix(in srgb, var(--mw-warn) 8%, transparent);
+    color: var(--mw-warn-text);
+}
+
+.mw-popup .mw-api-offline i {
+    color: var(--mw-warn-text);
+}
+
+.mw-popup .mw-preset-btn-full {
+    width: 100%;
+    min-height: 42px;
+    padding: 8px 14px;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px 12px;
+    white-space: normal;
+    text-align: left;
+    font-weight: 700;
+    border-color: color-mix(in srgb, var(--mw-accent) 55%, transparent);
+    background: color-mix(in srgb, var(--mw-accent) 10%, transparent);
+    color: var(--mw-accent-text);
+}
+
+.mw-popup .mw-preset-btn-full.mw-on {
+    background: color-mix(in srgb, var(--mw-accent) 20%, transparent);
+    border-color: var(--mw-accent);
+}
+
+.mw-popup .mw-preset-btn-main {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.mw-popup .mw-preset-cost {
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-size: 0.8em;
+    font-weight: 600;
+    background: var(--mw-faint-2);
+    color: var(--mw-muted);
+    white-space: nowrap;
+}
+
+.mw-popup .mw-settings-grid-2 {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px 14px;
+}
+
+.mw-popup .mw-tag {
+    padding: 1px 6px;
+    border-radius: 4px;
+    font-size: 0.78em;
+    font-weight: 600;
+    color: var(--mw-warn-text);
+    background: color-mix(in srgb, var(--mw-warn) 14%, transparent);
+}
+
+.mw-popup .mw-adv-nudge {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+    padding: 6px 2px;
+}
+
+/* ===========================================================================
+ * Dashboard footer & Simple/Advanced mode toggle
+ * ========================================================================= */
+
+.mw-popup .mw-footer {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    margin-top: 16px;
+    padding-top: 10px;
+    border-top: 1px solid var(--mw-line);
+}
+
+.mw-popup .mw-mode-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 0.85em;
+}
+
+.mw-popup .mw-mode-label {
+    color: var(--mw-muted);
+    font-weight: 600;
+}
+
+.mw-popup .mw-mode-btn {
+    padding: 0 6px;
+    min-height: 26px;
+    color: var(--mw-accent-text);
+}
+
+@media (max-width: 700px) {
+    .mw-popup .mw-settings-grid-2 {
+        grid-template-columns: minmax(0, 1fr);
+    }
+
+    .mw-popup .mw-setting-indent {
+        margin-left: 14px;
+    }
 }

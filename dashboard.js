@@ -29,6 +29,7 @@ const TABS = [
     ['story', 'Story'],
     ['schedule', 'Schedule'],
     ['health', 'Health'],
+    ['settings', 'Settings'],
 ];
 
 function tabLabel(id) {
@@ -258,6 +259,10 @@ export function createDashboard(deps) {
         const settings = deps.getSettings();
         const state = deps.readState();
         const context = deps.getContext();
+        const chatOpen = Boolean(context?.chatMetadata && context?.chatId);
+        const isOffline = context?.onlineStatus === 'no_connection';
+        const uiMode = settings.uiMode === 'advanced' ? 'advanced' : 'simple';
+        const health = deps.getHealthStatus ? deps.getHealthStatus() : { state: 'idle', label: '', tooltip: '' };
         const chat = Array.isArray(context.chat) ? context.chat : [];
         const prefix = deps.countedPrefixArray(chat);
         const rawTotal = chat.length;
@@ -268,21 +273,23 @@ export function createDashboard(deps) {
         const pending = Math.max(0, total - covered);
         const threshold = Math.max(1, Number(settings.threshold ?? 20));
         const running = deps.isOptimizerRunning();
-        const ready = settings.enabled && settings.mode === 'auto' && pending >= threshold;
+        const ready = chatOpen && settings.enabled && settings.mode === 'auto' && pending >= threshold;
         const preview = safePreview();
         const inPrompt = new Set((preview.ids ?? []).map(String));
         const schedCtx = { turnCount: state.turnCount, clockDay: state.clock?.day ?? null };
         const schedule = { upcoming: 0, due: 0, overdue: 0, active: [] , terminal: [] };
-        for (const item of state.schedule ?? []) {
-            if (item.status !== 'active') {
-                schedule.terminal.push(item);
-                continue;
+        if (chatOpen) {
+            for (const item of state.schedule ?? []) {
+                if (item.status !== 'active') {
+                    schedule.terminal.push(item);
+                    continue;
+                }
+                const urgency = deps.scheduleStateOf(item, schedCtx);
+                schedule[urgency] = (schedule[urgency] ?? 0) + 1;
+                schedule.active.push({ item, urgency, remaining: deps.scheduleRemaining(item, schedCtx) });
             }
-            const urgency = deps.scheduleStateOf(item, schedCtx);
-            schedule[urgency] = (schedule[urgency] ?? 0) + 1;
-            schedule.active.push({ item, urgency, remaining: deps.scheduleRemaining(item, schedCtx) });
         }
-        const snapshot = { settings, state, context, chat, prefix, rawTotal, cursor, cursorRaw, total, covered, pending, threshold, running, ready, preview, inPrompt, schedCtx, schedule };
+        const snapshot = { settings, state, context, chatOpen, isOffline, uiMode, health, chat, prefix, rawTotal, cursor, cursorRaw, total, covered, pending, threshold, running, ready, preview, inPrompt, schedCtx, schedule };
         snapshot.alerts = computeAlerts(snapshot);
         return snapshot;
     }
@@ -308,7 +315,7 @@ export function createDashboard(deps) {
         const alerts = [];
         const integrity = deps.stateIntegrity();
         const processing = s.state.processing ?? {};
-        if (!integrity.ok) {
+        if (s.chatOpen && !integrity.ok) {
             alerts.push({
                 tone: 'bad', key: 'corrupt',
                 title: tr('This chat\'s memory data is corrupted — all writes are blocked'),
@@ -332,6 +339,7 @@ export function createDashboard(deps) {
                 actions: [{ label: tr('Turn back on'), primary: true, run: () => actions.setEnabled(true) }],
             });
         }
+        if (!s.chatOpen) return alerts;
         if (processing.blocked) {
             const rawIndex = Number(processing.blocked.rawIndex);
             alerts.push({
@@ -531,6 +539,7 @@ export function createDashboard(deps) {
         let text;
         let tone;
         if (!s.settings.enabled) [text, tone] = [tr('Off'), 'muted'];
+        else if (!s.chatOpen) [text, tone] = [tr('Open a chat to get started'), 'muted'];
         else if (s.running) [text, tone] = [tr('Remembering…'), 'accent'];
         else if (s.settings.mode === 'off') [text, tone] = [tr('Manual entries only'), 'muted'];
         else if (s.settings.mode === 'manual') [text, tone] = [trn('On demand · {n} message waiting', 'On demand · {n} messages waiting', s.pending), 'info'];
@@ -542,30 +551,48 @@ export function createDashboard(deps) {
         return pill;
     }
 
+    function buildHealthDotButton(s) {
+        const dotBtn = el('button', `mw-health-dot-btn mw-health-btn-${s.health.state}`);
+        dotBtn.type = 'button';
+        dotBtn.title = s.health.tooltip || tr('Health status — click to inspect');
+        dotBtn.setAttribute('aria-label', dotBtn.title);
+        dotBtn.dataset.fk = 'header-health-dot';
+        dotBtn.append(el('span', `mw-health-dot mw-health-${s.health.state}`));
+        dotBtn.addEventListener('click', () => switchTab('health'));
+        return dotBtn;
+    }
+
     function buildHeader(s) {
         const header = el('div', 'mw-header');
         const logo = el('div', 'mw-logo');
         logo.append(icon('brain'));
         const titles = el('div', 'mw-titles');
-        const charName = s.context.groupId ? tr('Group chat') : String(s.context.name2 ?? '').trim();
-        const clock = s.state.clock?.day ? tr(' · Story day {n}', { n: s.state.clock.day }) : '';
+        const charName = !s.chatOpen ? tr('No chat open') : (s.context.groupId ? tr('Group chat') : String(s.context.name2 ?? '').trim());
+        const clock = s.chatOpen && s.state.clock?.day ? tr(' · Story day {n}', { n: s.state.clock.day }) : '';
         const titleRow = el('div', 'mw-title-row');
-        titleRow.append(el('span', 'mw-title', 'Memory Weaver'), statusPill(s));
+        titleRow.append(el('span', 'mw-title', 'Memory Weaver'), buildHealthDotButton(s), statusPill(s));
         titles.append(titleRow, el('div', 'mw-subtitle', `${charName || tr('Current chat')}${clock}`));
 
         const optimizeBusy = ui.busy.has('optimize') || s.running;
+        const cantRemember = optimizeBusy || !s.chatOpen || s.isOffline;
+        const primaryTitle = !s.chatOpen
+            ? tr('Open a chat to remember messages')
+            : s.isOffline
+                ? tr('Connect to an API in API Connections before running a memory pass')
+                : tr('Have the AI read the unprocessed messages and update memory now');
         const primary = button({
             label: optimizeBusy ? tr('Remembering…') : tr('Remember now'),
             iconName: optimizeBusy ? 'spinner' : 'wand-magic-sparkles',
             cls: `mw-btn-primary${optimizeBusy ? ' mw-busy' : ''}`,
-            title: tr('Have the AI read the unprocessed messages and update memory now'),
+            title: primaryTitle,
             fk: 'optimize',
-            disabled: optimizeBusy,
+            disabled: cantRemember,
             onClick: runOptimizeNow,
         });
         if (optimizeBusy) primary.querySelector('i')?.classList.add('fa-spin');
 
-        header.append(logo, titles, primary, buildMenu(s));
+        header.append(logo, titles, primary);
+        if (s.chatOpen) header.append(buildMenu(s));
         return header;
     }
 
@@ -649,6 +676,7 @@ export function createDashboard(deps) {
     });
 
     function buildCoverage(s) {
+        if (!s.chatOpen) return null;
         const wrap = el('div', 'mw-coverage');
         const line = el('div', 'mw-coverage-line');
         const left = el('span');
@@ -675,7 +703,8 @@ export function createDashboard(deps) {
                 label: backlog.active ? (backlog.stopping ? tr('Stopping…') : tr('Stop')) : tr('Remember everything'),
                 iconName: backlog.active ? 'stop' : 'forward',
                 cls: backlog.active ? 'mw-btn-sm' : 'mw-btn-soft mw-btn-sm',
-                disabled: Boolean(backlog.stopping) || (!backlog.active && s.running),
+                title: s.isOffline && !backlog.active ? tr('Connect to an API in API Connections before running a memory pass') : '',
+                disabled: Boolean(backlog.stopping) || (!backlog.active && (s.running || s.isOffline)),
                 onClick: () => { void actions.runFullBacklog(); requestRender(); },
             }));
             wrap.append(bar);
@@ -722,11 +751,12 @@ export function createDashboard(deps) {
         const nav = el('div', 'mw-tabs');
         nav.setAttribute('role', 'tablist');
         const counts = {
-            memories: String(s.state.entries.length),
-            prompt: s.preview.active ? String((s.preview.ids ?? []).length) : tr('off'),
-            story: (s.state.chapters ?? []).length ? String(s.state.chapters.length) : '',
+            memories: s.chatOpen ? String(s.state.entries.length) : '',
+            prompt: s.chatOpen ? (s.preview.active ? String((s.preview.ids ?? []).length) : tr('off')) : '',
+            story: s.chatOpen && (s.state.chapters ?? []).length ? String(s.state.chapters.length) : '',
             schedule: '',
             health: '',
+            settings: '',
         };
         for (const [key] of TABS) {
             const tab = el('button', `mw-tab${ui.tab === key ? ' mw-tab-active' : ''}`);
@@ -892,8 +922,20 @@ export function createDashboard(deps) {
         return card;
     }
 
+    function buildNoChatEmpty(subtitle = null) {
+        const empty = el('div', 'mw-empty');
+        empty.append(icon('comments', 'mw-empty-icon'));
+        empty.append(el('div', 'mw-empty-title', tr('Open a chat to get started')));
+        empty.append(el('div', 'mw-empty-text', subtitle || tr('Memories, chapter summaries, and schedules are saved per chat. Open any character or group chat to start recording memories.')));
+        return empty;
+    }
+
     function buildMemoriesTab(s) {
         const wrap = el('div', 'mw-tabpanel');
+        if (!s.chatOpen) {
+            wrap.append(buildNoChatEmpty());
+            return wrap;
+        }
 
         const toolbar = el('div', 'mw-toolbar mw-sticky-2');
         const row1 = el('div', 'mw-toolbar-row');
@@ -973,22 +1015,24 @@ export function createDashboard(deps) {
         if (entityCounts.size) {
             row2.append(el('span', 'mw-chip-sep'));
             const ranked = [...entityCounts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], 'vi'));
-            const shown = ranked.slice(0, 6);
-            if (ui.filter.entity && !shown.some(([name]) => name === ui.filter.entity)) shown.push([ui.filter.entity, entityCounts.get(ui.filter.entity)]);
-            for (const [name, count] of shown) {
-                const active = ui.filter.entity === name;
-                const node = button({ label: `${entityLabel(name)} ${count}`, cls: `mw-filter mw-filter-entity${active ? ' mw-filter-on' : ''}`, fk: `ent-${name}` });
-                node.setAttribute('aria-pressed', active ? 'true' : 'false');
-                node.addEventListener('click', () => {
-                    ui.filter.entity = active ? '' : name;
-                    renderNow();
-                });
-                row2.append(node);
-            }
-            if (ranked.length > shown.length) {
-                const rest = ranked.filter(([name]) => !shown.some(([shownName]) => shownName === name));
-                row2.append(select('mw-entity-more', [['', tr('+{n} more names…', { n: rest.length })], ...rest.map(([name, count]) => [name, `${entityLabel(name)} (${count})`])], '', {
-                    label: tr('Filter by another name'), fk: 'ent-more', onChange: (value) => {
+            if (ranked.length <= 2) {
+                for (const [name, count] of ranked) {
+                    const active = ui.filter.entity === name;
+                    const node = button({ label: `${entityLabel(name)} ${count}`, cls: `mw-filter mw-filter-entity${active ? ' mw-filter-on' : ''}`, fk: `ent-${name}` });
+                    node.setAttribute('aria-pressed', active ? 'true' : 'false');
+                    node.addEventListener('click', () => {
+                        ui.filter.entity = active ? '' : name;
+                        renderNow();
+                    });
+                    row2.append(node);
+                }
+            } else {
+                const options = [
+                    ['', tr('All characters ({n})', { n: ranked.length })],
+                    ...ranked.map(([name, count]) => [name, `${entityLabel(name)} (${count})`]),
+                ];
+                row2.append(select(`mw-entity-more${ui.filter.entity ? ' mw-filter-on' : ''}`, options, ui.filter.entity, {
+                    label: tr('Filter by character'), fk: 'ent-select', onChange: (value) => {
                         ui.filter.entity = value;
                         renderNow();
                     },
@@ -1014,6 +1058,11 @@ export function createDashboard(deps) {
         });
         head.append(ui.countEl, selectAll);
         wrap.append(head);
+
+        if (s.state.entries.length) {
+            const legend = el('div', 'mw-list-legend', tr('📌 always sent to AI · 🔒 AI cannot edit'));
+            wrap.append(legend);
+        }
 
         ui.listEl = el('div', 'mw-list');
         ui.listEl.addEventListener('click', onListClick);
@@ -1063,6 +1112,21 @@ export function createDashboard(deps) {
                 empty.append(el('div', 'mw-empty-text', s.settings.mode === 'auto'
                     ? tr('Just keep chatting — every {n} messages, Memory Weaver records the important events on its own. Or press "Remember now".', { n: s.threshold })
                     : tr('Press "Remember now" to have the AI read the chat and record the important events, or add memories yourself.')));
+                if (s.pending >= 6 && s.settings.enabled && s.settings.mode !== 'off') {
+                    const hintBox = el('div', 'mw-first-hint');
+                    hintBox.append(
+                        el('span', '', tr('You already have {n} messages — try Remember now to see your first memories.', { n: s.pending })),
+                        button({
+                            label: ui.busy.has('optimize') || s.running ? tr('Remembering…') : tr('Try Remember now'),
+                            iconName: 'wand-magic-sparkles',
+                            cls: 'mw-btn-soft mw-btn-sm',
+                            title: s.isOffline ? tr('Connect to an API in API Connections before running a memory pass') : tr('Have the AI read the unprocessed messages and update memory now'),
+                            disabled: ui.busy.has('optimize') || s.running || s.isOffline,
+                            onClick: runOptimizeNow,
+                        }),
+                    );
+                    empty.append(hintBox);
+                }
             }
             ui.listEl.append(empty);
             renderBulk(s);
@@ -1445,7 +1509,13 @@ export function createDashboard(deps) {
                     body.append(el('div', 'mw-diag-text', tr('This is in message #{n} — NOT remembered yet', { n: hit.ordinal })), el('div', 'mw-alert-text', `"…${hit.snippet}…"`));
                     row.append(body);
                     const fixes = el('div', 'mw-alert-actions');
-                    fixes.append(button({ label: tr('Remember now'), cls: 'mw-btn-primary mw-btn-sm', onClick: runOptimizeNow }));
+                    fixes.append(button({
+                        label: tr('Remember now'),
+                        cls: 'mw-btn-primary mw-btn-sm',
+                        title: s.isOffline ? tr('Connect to an API in API Connections before running a memory pass') : '',
+                        disabled: ui.busy.has('optimize') || s.running || s.isOffline,
+                        onClick: runOptimizeNow,
+                    }));
                     fixes.append(button({ label: tr('Open message'), cls: 'mw-btn-sm', onClick: () => jumpTo(hit.rawIndex) }));
                     row.append(fixes);
                     results.append(row);
@@ -1476,6 +1546,10 @@ export function createDashboard(deps) {
 
     function buildPromptTab(s) {
         const wrap = el('div', 'mw-tabpanel mw-stack');
+        if (!s.chatOpen) {
+            wrap.append(buildNoChatEmpty(tr('Open a chat to see which memories will be injected into the prompt.')));
+            return wrap;
+        }
         const preview = s.preview;
         wrap.append(el('p', 'mw-lead', tr('This is the [Chat Memories] block sent with the next message. If the AI "forgets" something, check here first — a memory that is not in this block is invisible to the AI.')));
         if (deps.isStorylineChat?.()) {
@@ -1572,6 +1646,10 @@ export function createDashboard(deps) {
 
     function buildScheduleTab(s) {
         const wrap = el('div', 'mw-tabpanel mw-stack');
+        if (!s.chatOpen) {
+            wrap.append(buildNoChatEmpty(tr('Open a chat to view and manage story appointments.')));
+            return wrap;
+        }
         if (!s.settings.scheduleEnabled) {
             wrap.append(alertCard({ tone: 'info', title: tr('The schedule is off — appointments are not injected into the prompt.'), actions: [{ label: tr('Turn on schedule'), primary: true, run: () => actions.setScheduleEnabled(true) }] }));
         }
@@ -1888,6 +1966,10 @@ export function createDashboard(deps) {
     /* v0.9.0: Cốt truyện — chapter summaries ("story so far"). */
     function buildStoryTab(s) {
         const wrap = el('div', 'mw-tabpanel mw-stack');
+        if (!s.chatOpen) {
+            wrap.append(buildNoChatEmpty(tr('Open a chat to view chapter summaries.')));
+            return wrap;
+        }
         const progress = deps.chapterProgress?.() ?? { enabled: false, every: 100, sinceLast: 0, due: false };
         const chapters = Array.isArray(s.state.chapters) ? s.state.chapters : [];
         wrap.append(el('p', 'mw-lead', tr('After every long stretch of story, the AI writes a summary chapter: who did what, how relationships changed, promises and open threads. The "story so far" goes into the prompt so the AI never loses the plot of a long story.')));
@@ -2057,6 +2139,14 @@ export function createDashboard(deps) {
         const wrap = el('div', 'mw-tabpanel mw-stack');
         const urgent = s.alerts.filter(alert => alert.tone !== 'info');
         const info = s.alerts.filter(alert => alert.tone === 'info');
+        if (!s.chatOpen) {
+            if (urgent.length) {
+                wrap.append(el('div', 'mw-section-title', tr('Needs your attention')));
+                for (const alert of urgent) wrap.append(alertCard(alert));
+            }
+            wrap.append(buildNoChatEmpty(tr('Open a chat to see memory progress, recent passes, and diagnostics.')));
+            return wrap;
+        }
         wrap.append(el('div', 'mw-section-title', urgent.length ? tr('Needs your attention') : tr('All good')));
         if (!urgent.length) {
             const ok = el('div', 'mw-alert mw-tone-ok');
@@ -2161,6 +2251,430 @@ export function createDashboard(deps) {
     }
 
     /* ------------------------------------------------------------------ */
+    /* Tab: Settings (Simple / Advanced modes)                             */
+    /* ------------------------------------------------------------------ */
+
+    function buildModeToggle(s, { compact = false } = {}) {
+        const isAdv = s.uiMode === 'advanced';
+        const wrap = el('div', compact ? 'mw-mode-toggle mw-mode-toggle-compact' : 'mw-mode-toggle');
+        wrap.append(el('span', 'mw-mode-label', isAdv ? tr('Advanced mode') : tr('Simple mode')));
+        wrap.append(el('span', 'mw-muted', '·'));
+        wrap.append(button({
+            label: isAdv ? tr('Switch to Simple') : tr('Show Advanced'),
+            cls: 'mw-btn-ghost mw-btn-sm mw-mode-btn',
+            fk: compact ? 'footer-ui-mode' : 'settings-ui-mode',
+            onClick: () => actions.setUiMode(isAdv ? 'simple' : 'advanced'),
+        }));
+        return wrap;
+    }
+
+    function settingCheckbox({ id, checked, label, extra = null, indent = false, onChange }) {
+        const row = el('label', `mw-setting-check${indent ? ' mw-setting-indent' : ''}`);
+        const box = el('input');
+        box.type = 'checkbox';
+        box.checked = Boolean(checked);
+        box.dataset.fk = `set-${id}`;
+        box.addEventListener('change', () => onChange(box.checked));
+        const text = el('span', 'mw-setting-check-text', label);
+        if (extra) text.append(document.createTextNode(' '), extra);
+        row.append(box, text);
+        return row;
+    }
+
+    function settingNumber({ id, label, value, min, max, step = 1, onChange }) {
+        const field = el('label', 'mw-setting-field');
+        field.append(el('span', 'mw-setting-label', label));
+        const node = el('input', 'text_pole mw-input');
+        node.type = 'number';
+        node.min = String(min);
+        node.max = String(max);
+        node.step = String(step);
+        node.value = String(value);
+        node.dataset.fk = `set-${id}`;
+        node.addEventListener('change', () => {
+            const raw = String(node.value ?? '').trim();
+            const parsed = Number(raw);
+            if (!raw || !Number.isFinite(parsed)) {
+                node.value = String(value);
+                return;
+            }
+            const clamped = Math.max(min, Math.min(max, Math.round(parsed)));
+            node.value = String(clamped);
+            onChange(clamped);
+        });
+        field.append(node);
+        return field;
+    }
+
+    function buildSettingsTab(s) {
+        const wrap = el('div', 'mw-tabpanel mw-stack mw-settings-panel');
+        const settings = s.settings;
+        const chapters = deps.chaptersSettings ? deps.chaptersSettings() : { enabled: true, everyMessages: 100, budgetTokens: 600 };
+        const isAdv = s.uiMode === 'advanced';
+        const experimentalTag = () => el('span', 'mw-tag', tr('experimental'));
+
+        /* Header row with Simple / Advanced toggle */
+        const head = el('div', 'mw-settings-header');
+        head.append(el('div', 'mw-settings-title', tr('Settings')), buildModeToggle(s));
+        wrap.append(head);
+
+        /* ---- Simple mode: Basics card ---- */
+        const basics = el('div', 'mw-card mw-settings-card');
+        basics.append(el('div', 'mw-section-title', tr('Basics')));
+
+        basics.append(settingCheckbox({
+            id: 'enabled',
+            checked: settings.enabled,
+            label: tr('Enable Memory Weaver'),
+            onChange: (checked) => actions.setEnabled(checked),
+        }));
+
+        /* M6: 1-line API/model + approximate token cost per pass */
+        const modelRaw = deps.getModelName ? String(deps.getModelName() ?? '').trim() : '';
+        const modelShort = modelRaw ? modelRaw.split('/').pop() : '';
+        const apiInfo = el('div', `mw-api-info${s.isOffline ? ' mw-api-offline' : ''}`);
+        apiInfo.append(icon(s.isOffline ? 'plug-circle-xmark' : 'microchip'));
+        const apiText = s.isOffline
+            ? tr('Not connected to an API · ≈ 2–3k tokens per pass')
+            : modelShort
+                ? tr('Uses current API ({model}) · ≈ 2–3k tokens per pass', { model: modelShort })
+                : tr('Uses current API · ≈ 2–3k tokens per pass');
+        apiInfo.append(el('span', 'mw-grow', apiText));
+        if (s.isOffline) {
+            apiInfo.append(button({
+                label: tr('Connect'),
+                cls: 'mw-btn-soft mw-btn-sm',
+                onClick: openApiConnections,
+            }));
+        }
+        basics.append(apiInfo);
+
+        /* Mode + interval row */
+        const modeField = el('label', 'mw-setting-field');
+        modeField.append(el('span', 'mw-setting-label', tr('How memories are made')));
+        modeField.append(select('', [
+            ['auto', tr('Automatic — the AI records memories every N messages')],
+            ['manual', tr('On demand — runs only when you press "Remember now"')],
+            ['off', tr('Manual only — the AI never writes memories')],
+        ], settings.mode, {
+            fk: 'set-mode',
+            label: tr('How memories are made'),
+            onChange: (value) => actions.patchSettings(cfg => { cfg.mode = value; }),
+        }));
+        basics.append(modeField);
+
+        const thresholdWrap = el('div', 'mw-setting-field');
+        const thresholdHead = el('div', 'mw-range-row');
+        const thresholdVal = el('b', '', trn('{n} message', '{n} messages', settings.threshold));
+        thresholdHead.append(el('span', 'mw-setting-label', tr('Remember every')), thresholdVal);
+        const thresholdRange = el('input', 'mw-range');
+        thresholdRange.type = 'range';
+        thresholdRange.min = '5';
+        thresholdRange.max = '100';
+        thresholdRange.step = '1';
+        thresholdRange.value = String(settings.threshold);
+        thresholdRange.dataset.fk = 'set-threshold';
+        thresholdRange.setAttribute('aria-label', tr('Remember every'));
+        thresholdRange.addEventListener('input', () => {
+            const val = Math.max(5, Math.min(100, Math.round(Number(thresholdRange.value) || 20)));
+            thresholdVal.textContent = trn('{n} message', '{n} messages', val);
+            actions.patchSettings(cfg => { cfg.threshold = val; });
+        });
+        thresholdWrap.append(thresholdHead, thresholdRange);
+        basics.append(thresholdWrap);
+
+        /* Language selector */
+        const langOptions = [
+            ['en', 'English'],
+            ['vi', 'Tiếng Việt'],
+            ['auto', tr('Auto (follow SillyTavern)')],
+        ];
+        const uiLanguage = (deps.uiLanguageSettings ?? ['en', 'vi', 'auto']).includes(settings.uiLanguage) ? settings.uiLanguage : 'en';
+        const langRow = el('div', 'mw-setting-inline');
+        const langLabel = el('span', 'mw-setting-label');
+        langLabel.append(icon('language'), document.createTextNode(` ${tr('Language')}`));
+        langRow.append(langLabel, select('mw-select-auto', langOptions, uiLanguage, {
+            fk: 'set-language',
+            label: tr('Language'),
+            onChange: (value) => actions.setUiLanguage(value),
+        }));
+        basics.append(langRow);
+        wrap.append(basics);
+
+        /* ---- Simple mode: Super Smart preset card (M4 fixed layout) ---- */
+        const presetCard = el('div', 'mw-card mw-settings-card mw-preset-card');
+        const presetOn = Boolean(deps.smartPresetActive?.());
+        const presetBtn = el('button', `mw-btn mw-preset-btn-full${presetOn ? ' mw-on' : ''}`);
+        presetBtn.type = 'button';
+        presetBtn.dataset.fk = 'set-smart-preset';
+        presetBtn.title = tr('2000-token memory budget, 24k memory-pass budget, 300 memories, vector recall, near-duplicate blocking, AI-written appointments, a chapter summary every 80 messages, automatic memory merge every 5 passes');
+        const presetLeft = el('span', 'mw-preset-btn-main');
+        presetLeft.append(icon('bolt'), el('span', '', presetOn ? tr('Super Smart: on') : tr('Turn on Super Smart mode')));
+        const presetCost = el('span', 'mw-preset-cost', tr('≈ +1–2k tokens/pass'));
+        presetBtn.append(presetLeft, presetCost);
+        presetBtn.addEventListener('click', async () => {
+            if (deps.smartPresetActive?.()) return;
+            const presetInfo = document.createElement('div');
+            presetInfo.style.whiteSpace = 'pre-line';
+            presetInfo.style.textAlign = 'left';
+            presetInfo.textContent = tr('Turn on Super Smart mode?\n\n• Memory budget in the prompt: 2000 tokens\n• Budget per memory pass: 24000 tokens, 4 chunks per pass\n• Up to 300 memories; the AI reviews 250 existing memories per pass\n• Vector recall + waits up to 2 seconds for recall before the AI replies\n• Near-duplicate blocking; the AI adds appointments itself\n• A chapter summary every 80 messages (1000 tokens)\n• The AI merges & cleans up memories every 5 passes\n\nUses more tokens (≈ +1–2k tokens/pass). A button restores your previous settings.');
+            const ok = await deps.callGenericPopup(presetInfo, deps.POPUP_TYPE.CONFIRM);
+            if (ok === deps.POPUP_RESULT.AFFIRMATIVE) actions.applySmartPreset();
+        });
+        presetCard.append(presetBtn);
+        if (deps.hasPresetBackup?.()) {
+            presetCard.append(button({
+                label: tr('Restore previous settings'),
+                iconName: 'rotate-left',
+                cls: 'mw-btn-sm',
+                fk: 'set-smart-restore',
+                onClick: () => { void actions.restorePresetBackup(); },
+            }));
+        }
+        presetCard.append(el('div', 'mw-hint', tr('Quality over cost: the AI sees more memories, gets a story summary and duplicates are cleaned up automatically (≈ +1–2k tokens/pass).')));
+        wrap.append(presetCard);
+
+        if (!isAdv) {
+            const advHint = el('div', 'mw-hint mw-adv-nudge');
+            advHint.append(
+                el('span', '', tr('All features remain active. Need vector tuning, budgets, chapters, or custom prompts?')),
+                button({
+                    label: tr('Show Advanced'),
+                    cls: 'mw-btn-ghost mw-btn-sm',
+                    fk: 'nudge-show-adv',
+                    onClick: () => actions.setUiMode('advanced'),
+                }),
+            );
+            wrap.append(advHint);
+            return wrap;
+        }
+
+        /* ---- Advanced mode: Prompt & Budgets ---- */
+        const budgets = el('div', 'mw-card mw-settings-card');
+        budgets.append(el('div', 'mw-section-title', tr('Prompt & token budgets')));
+        budgets.append(settingCheckbox({
+            id: 'inject',
+            checked: settings.injectEnabled,
+            label: tr('Add memories to the prompt'),
+            onChange: (checked) => actions.setInjectEnabled(checked),
+        }));
+
+        const budgetWrap = el('div', 'mw-setting-field');
+        const budgetHead = el('div', 'mw-range-row');
+        const budgetVal = el('b', '', tr('~{n} tokens', { n: settings.injectBudgetTokens }));
+        budgetHead.append(el('span', 'mw-setting-label', tr('Memory budget in the prompt')), budgetVal);
+        const budgetRange = el('input', 'mw-range');
+        budgetRange.type = 'range';
+        budgetRange.min = '100';
+        budgetRange.max = '4000';
+        budgetRange.step = '50';
+        budgetRange.value = String(settings.injectBudgetTokens);
+        budgetRange.dataset.fk = 'set-budget';
+        budgetRange.setAttribute('aria-label', tr('Memory budget in the prompt'));
+        budgetRange.addEventListener('input', () => {
+            const val = Math.max(100, Math.min(4000, Math.round(Number(budgetRange.value) || 600)));
+            budgetVal.textContent = tr('~{n} tokens', { n: val });
+            actions.patchSettings(cfg => { cfg.injectBudgetTokens = val; }, { reinject: true });
+        });
+        budgetWrap.append(budgetHead, budgetRange, el('div', 'mw-hint', tr('Higher = the AI remembers more facts but uses more tokens every turn. See what the AI gets on the "In prompt" tab.')));
+        budgets.append(budgetWrap);
+
+        const budgetGrid = el('div', 'mw-settings-grid-2');
+        budgetGrid.append(
+            settingNumber({
+                id: 'max-entries',
+                label: tr('Max memories per chat (20–500)'),
+                value: settings.maxEntries,
+                min: 20, max: 500, step: 10,
+                onChange: (val) => {
+                    if (val < s.state.entries.length && val < Number(settings.maxEntries)) {
+                        toastr.warning(`Memory Weaver: ${tr('this chat has {count} memories — a limit of {cap} will trim the less important ones at the next write (locked/pinned ones are kept).', { count: s.state.entries.length, cap: val })}`, 'Memory Weaver', { timeOut: 8000 });
+                    }
+                    actions.patchSettings(cfg => { cfg.maxEntries = val; });
+                },
+            }),
+            settingNumber({
+                id: 'input-budget',
+                label: tr('Token budget per memory pass (2000–32000)'),
+                value: settings.optimizerInputBudgetTokens,
+                min: 2000, max: 32000, step: 500,
+                onChange: (val) => actions.patchSettings(cfg => { cfg.optimizerInputBudgetTokens = val; }),
+            }),
+            settingNumber({
+                id: 'burst',
+                label: tr('Max chunks processed per pass (1–10)'),
+                value: settings.backlogMaxChunksPerRun,
+                min: 1, max: 10, step: 1,
+                onChange: (val) => actions.patchSettings(cfg => { cfg.backlogMaxChunksPerRun = val; }),
+            }),
+            settingNumber({
+                id: 'existing-max',
+                label: tr('Existing memories the AI reviews per pass (50–300)'),
+                value: settings.optimizerExistingMax ?? 150,
+                min: 50, max: 300, step: 10,
+                onChange: (val) => actions.patchSettings(cfg => { cfg.optimizerExistingMax = val; }),
+            }),
+        );
+        budgets.append(budgetGrid);
+        wrap.append(budgets);
+
+        /* ---- Advanced mode: Features & Cleanup ---- */
+        const features = el('div', 'mw-card mw-settings-card');
+        features.append(el('div', 'mw-section-title', tr('Features & cleanup')));
+
+        features.append(settingCheckbox({
+            id: 'chapters-enabled',
+            checked: chapters.enabled,
+            label: tr('Story chapters — the AI writes a "story so far" summary and adds it to the prompt'),
+            onChange: (checked) => actions.patchSettings(cfg => { cfg.chapters = { ...(cfg.chapters ?? {}), enabled: checked }; }, { reinject: true }),
+        }));
+        const chapGrid = el('div', 'mw-settings-grid-2 mw-setting-indent');
+        chapGrid.append(
+            settingNumber({
+                id: 'chapters-every',
+                label: tr('Messages per chapter (approx.)'),
+                value: chapters.everyMessages,
+                min: 20, max: 400, step: 10,
+                onChange: (val) => actions.patchSettings(cfg => { cfg.chapters = { ...(cfg.chapters ?? {}), everyMessages: val }; }),
+            }),
+            settingNumber({
+                id: 'chapters-budget',
+                label: tr('Tokens for the summary block'),
+                value: chapters.budgetTokens,
+                min: 100, max: 4000, step: 50,
+                onChange: (val) => actions.patchSettings(cfg => { cfg.chapters = { ...(cfg.chapters ?? {}), budgetTokens: val }; }, { reinject: true }),
+            }),
+        );
+        features.append(chapGrid);
+
+        features.append(settingCheckbox({
+            id: 'sched-enabled',
+            checked: settings.scheduleEnabled,
+            label: tr('Schedule — remind the AI of appointments / future events'),
+            onChange: (checked) => actions.setScheduleEnabled(checked),
+        }));
+        features.append(settingCheckbox({
+            id: 'sched-auto',
+            checked: settings.scheduleAuto?.enabled,
+            label: tr('Let the AI add appointments while remembering'),
+            extra: experimentalTag(),
+            indent: true,
+            onChange: (checked) => actions.patchSettings(cfg => { cfg.scheduleAuto = { ...(cfg.scheduleAuto ?? {}), enabled: checked }; }),
+        }));
+        features.append(settingCheckbox({
+            id: 'sched-auto-miss',
+            checked: settings.scheduleAuto?.autoMiss,
+            label: tr('Mark long-overdue appointments as "missed" automatically (needs the option above)'),
+            indent: true,
+            onChange: (checked) => actions.patchSettings(cfg => { cfg.scheduleAuto = { ...(cfg.scheduleAuto ?? {}), autoMiss: checked }; }),
+        }));
+        const schedGrid = el('div', 'mw-settings-grid-2 mw-setting-indent');
+        schedGrid.append(
+            settingNumber({
+                id: 'sched-budget',
+                label: tr('Max tokens for the schedule block'),
+                value: settings.scheduleBudgetTokens,
+                min: 40, max: 400, step: 10,
+                onChange: (val) => actions.patchSettings(cfg => { cfg.scheduleBudgetTokens = val; }, { reinject: true }),
+            }),
+            settingNumber({
+                id: 'sched-cap',
+                label: tr('Max pending appointments per chat'),
+                value: settings.maxScheduleActive,
+                min: 5, max: 100, step: 5,
+                onChange: (val) => actions.patchSettings(cfg => { cfg.maxScheduleActive = val; }),
+            }),
+        );
+        features.append(schedGrid);
+
+        const cleanupGrid = el('div', 'mw-settings-grid-2');
+        cleanupGrid.append(
+            settingNumber({
+                id: 'consolidate-every',
+                label: tr('Auto merge & clean up every N passes (0 = manual)'),
+                value: Math.max(0, Math.round(Number(settings.consolidation?.autoEvery)) || 0),
+                min: 0, max: 50, step: 1,
+                onChange: (val) => actions.patchSettings(cfg => { cfg.consolidation = { ...(cfg.consolidation ?? {}), autoEvery: val }; }),
+            }),
+            (() => {
+                const field = el('label', 'mw-setting-field');
+                field.append(el('span', 'mw-setting-label', tr('Duplicate blocking when adding memories')));
+                field.append(select('', [
+                    ['exact', tr('Exact — blocks identical text only')],
+                    ['near', tr('Near — also blocks rephrased sentences (experimental)')],
+                ], settings.dedupeMode === 'near' ? 'near' : 'exact', {
+                    fk: 'set-dedupe',
+                    label: tr('Duplicate blocking when adding memories'),
+                    onChange: (value) => actions.patchSettings(cfg => { cfg.dedupeMode = value === 'near' ? 'near' : 'exact'; }),
+                }));
+                return field;
+            })(),
+        );
+        features.append(cleanupGrid);
+        wrap.append(features);
+
+        /* ---- Advanced mode: Vector Recall ---- */
+        const vectorCard = el('div', 'mw-card mw-settings-card');
+        vectorCard.append(el('div', 'mw-section-title', tr('Vector recall')));
+        vectorCard.append(settingCheckbox({
+            id: 'recall-enabled',
+            checked: settings.retrieval?.enabled,
+            label: tr('Vector recall — find older memories about the current topic'),
+            extra: experimentalTag(),
+            onChange: (checked) => actions.patchSettings(cfg => { cfg.retrieval.enabled = checked; }, { reinject: true, resync: checked }),
+        }));
+        const vStatus = deps.getRetrieverStatus ? deps.getRetrieverStatus() : { enabled: false, status: 'off' };
+        const vLabel = vStatus.enabled
+            ? (vStatus.status === 'ready'
+                ? tr('Ready · {documents}/{entries} indexed', { documents: vStatus.documents, entries: vStatus.entries })
+                : vStatus.status === 'error'
+                    ? tr('Error: {error}', { error: vStatus.lastError })
+                    : String(vStatus.status ?? '—'))
+            : tr('off');
+        const vRow = el('div', 'mw-form-row mw-setting-indent');
+        vRow.append(
+            chip(tr('Vector recall: {status}', { status: vLabel }), vStatus.enabled && vStatus.status === 'ready' ? 'mw-tone-ok' : vStatus.status === 'error' ? 'mw-tone-bad' : ''),
+            button({
+                label: ui.busy.has('vsync') ? tr('Syncing…') : tr('Resync'),
+                iconName: 'arrows-rotate',
+                cls: 'mw-btn-sm',
+                title: tr('Rebuild the vector index of this chat'),
+                disabled: !settings.retrieval?.enabled || !s.chatOpen || ui.busy.has('vsync'),
+                onClick: runVectorSync,
+            }),
+        );
+        vectorCard.append(vRow);
+        vectorCard.append(settingNumber({
+            id: 'recall-wait',
+            label: tr('Wait for vector recall before the AI replies (ms, 0 = never wait)'),
+            value: settings.recallWaitMs ?? 1500,
+            min: 0, max: 5000, step: 100,
+            onChange: (val) => actions.patchSettings(cfg => { cfg.recallWaitMs = val; }),
+        }));
+        wrap.append(vectorCard);
+
+        /* ---- Advanced mode: Custom Prompt & Debug ---- */
+        const promptCard = el('div', 'mw-card mw-settings-card');
+        promptCard.append(el('div', 'mw-section-title', tr('Custom prompt & debug')));
+        const promptField = el('label', 'mw-setting-field');
+        promptField.append(el('span', 'mw-setting-label', tr('Custom system prompt for memory passes (empty = default)')));
+        const promptArea = el('textarea', 'text_pole mw-textarea');
+        promptArea.rows = 4;
+        promptArea.spellcheck = false;
+        promptArea.value = String(settings.promptOverride ?? '');
+        promptArea.dataset.fk = 'set-prompt-override';
+        promptArea.addEventListener('change', () => {
+            actions.patchSettings(cfg => { cfg.promptOverride = String(promptArea.value); });
+        });
+        promptField.append(promptArea);
+        promptCard.append(promptField);
+        promptCard.append(el('div', 'mw-hint', tr('Data lives inside the chat file itself (variable memoryWeaverState). Quick commands: /memories action=add|summarize|sched_add …')));
+        wrap.append(promptCard);
+
+        return wrap;
+    }
+
+    /* ------------------------------------------------------------------ */
     /* Render loop                                                         */
     /* ------------------------------------------------------------------ */
 
@@ -2215,7 +2729,9 @@ export function createDashboard(deps) {
 
         const shell = el('div', 'mw-shell');
         const top = el('div', 'mw-top');
-        top.append(buildHeader(s), buildCoverage(s));
+        top.append(buildHeader(s));
+        const coverage = buildCoverage(s);
+        if (coverage) top.append(coverage);
         const banner = s.alerts.find(alert => alert.tone === 'bad' || alert.tone === 'warn');
         if (banner && ui.tab !== 'health') top.append(alertCard(banner, { compact: true }));
         shell.append(top);
@@ -2230,6 +2746,7 @@ export function createDashboard(deps) {
         else if (ui.tab === 'schedule') shell.append(buildScheduleTab(s));
         else if (ui.tab === 'health') shell.append(buildHealthTab(s));
         else if (ui.tab === 'story') shell.append(buildStoryTab(s));
+        else if (ui.tab === 'settings') shell.append(buildSettingsTab(s));
         else shell.append(buildMemoriesTab(s));
         const panel = shell.lastElementChild;
         if (panel) {
