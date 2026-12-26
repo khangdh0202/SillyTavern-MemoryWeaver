@@ -10,43 +10,11 @@ Memory Weaver gives your AI a **living memory of the current chat**. Every N mes
 
 ## What's new
 
-**v0.9.2 — bilingual UI**
-- Bilingual UI: English (default) or Tiếng Việt, plus Auto (follow SillyTavern). New **Language** setting at the top of the settings drawer; switching applies immediately. Prompts sent to the AI are not translated.
+**v0.10.1** — memories use the name you actually play as: a Storyline session played as a card, `/send name=...`, or a persona changed mid-chat.
 
-**v0.9.1 — audit fixes**
-- Run undo is all-or-nothing: a whole burst (all chunks of one run) is undone together, diffs are kept for the newest 3 bursts, too-large runs are marked not undoable, and undo is refused across a memory wipe.
-- The "Super Smart" preset restore asks before shrinking *max memories* below the current store size.
-- Auto consolidation keeps a persisted counter and rotates through memory groups.
-- Chapters: limited automatic retries per range, same-chat guard, chapters made stale by edits/deletions are flagged with **Rewrite this chapter**; at the 60-chapter cap the two oldest are merged instead of stopping.
-- Retention: keeps the longer of two duplicates, never evicts both copies, stricter transient rule, ~5× faster near-duplicate scan; the scene tier is no longer starved by pins/foundation.
-- UI: correct unprocessed-message snippets for NFD/Hangul text, a diagnostic hint when injection is off, word-based name-merge suggestions, IME Enter guard, mobile menu, light-theme colors.
-- The generate interceptor skips the recall wait when injection is off.
+**v0.10.0** — a Settings tab in the dashboard, a Simple / Advanced mode, and a health dot on the Memory button.
 
-**v0.9.0 — smarter memory**
-- **Story chapters**: roughly every 100 memorized messages the AI writes a chapter summary; the "story so far" rides the main prompt and the optimizer prompt. New **Story** tab to edit / lock / delete / regenerate.
-- **AI consolidation** (**AI merge & clean up memories**): merges paraphrases, supersedes stale facts, drops trivia, normalizes names — never adds, never touches locked/pinned entries; optional automatic cadence.
-- **Per-run diffs + undo**: the Health tab shows what each recent run added/changed/deleted, with **Undo this pass**.
-- **Same-turn vector recall**: before the AI replies, a bounded generate interceptor waits (default up to 1.5 s) for recall on the newest message.
-- Retention v2 (duplicates and transient lines go first, foundation facts protected, importance-inflation dampening); the optimizer sees more existing memories (default 150, configurable up to 300).
-- One-click **Turn on Super Smart mode** preset with **Restore previous settings**.
-
-**v0.8.0 — "why did the AI forget?"**
-- A diagnostic search in the **In prompt** tab explains, per matching memory, whether it is injected, cut by budget, filtered out or not relevant this turn (with one-click fixes), and finds facts still sitting in unprocessed messages.
-- **Pin to prompt** (always injected, own quota) is now separate from **Lock** (only protects against AI edits/eviction).
-- Recall packing fix (no more ~30% wasted budget); near-duplicate cleanup with one-click merge; entity rename/merge; jump to the source message; **Remember everything** drains a long backlog; per-run token estimates; default input budget 6000 → 12000.
-- The send-form button shows amber **review** after history edits instead of red **error**.
-- Fixes: the max-memories field evicting on a keystroke, review losing earlier dirty ranges, acknowledge marking unread messages as covered, lossy export/import, schedule undo clobbering newer changes, stale vector results for a new message.
-
-**v0.7.0 — dashboard overhaul**
-- Tabbed dashboard where the list comes first, a single scroll container and sticky tabs; the **In prompt** tab shows the exact `[Chat Memories]` block the AI sees next turn, plus an **AI sees this** mark on each row.
-- Actionable alerts (retry, review edited history, skip an oversized message), 10-run history, accent-insensitive search, filter chips, bulk lock/importance/delete, a stateful send-form button, a slimmer settings drawer (memory list / export / import moved into the dashboard).
-- Fixes: fresh chats stuck on "legacy unverified", long messages truncated at 1500 chars while counted as covered (removed in v0.6.5 — messages are never truncated now), one-message batches once the store passed ~100 entries, the rescan moving the cursor backwards or running concurrently, NFC/NFD Vietnamese text breaking dedupe, locked entries that could not be deleted, schedule rows lost on postpone or a lowered cap, the greeting being re-counted on every reopen.
-
-**v0.6.0 — control & polish**
-- Lock entries against AI edits and eviction; one-level undo for destructive actions; skip oversized messages; an execution line (model + duration + token estimates); markdown export/import; recall inspector + `/memories action=recall`; opt-in schedule auto-ops (OFF by default); vector indexes purged when their chat is deleted; importance rubric + recent floor.
-
-**v0.5.0 — hardened core**
-- A single mutation boundary guards every write against chat switches, mid-flight edits and clears; the optimizer reads the backlog in order (≤ 60 counted messages per chunk, ≤ 2 chunks per run by default, bounded by an estimated input budget); every patch is structurally validated and rejected atomically on conflicts; source edits below the coverage cursor mark coverage *needs review*; a corrupted chat state is never overwritten (a bounded copy is kept in `memoryWeaverState_recovery`).
+Every version: [CHANGELOG.md](CHANGELOG.md).
 
 ---
 
