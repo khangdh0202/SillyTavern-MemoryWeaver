@@ -119,14 +119,16 @@ export function createOptimizerRunner(deps) {
         return contextArg?.groupId ? '' : String(contextArg?.name2 ?? '');
     }
 
-    /* Prompt speaker name — persona name for user lines, mes.name/character
-       fallback otherwise. Shared with the planner (resolveName) so the
-       budget estimate measures exactly the text the prompt prints. */
+    /* Prompt speaker name — the name ON the message; only a nameless message
+       falls back to the persona (user) or character name. A chat may play the
+       user as someone other than the active persona. Shared with the planner
+       (resolveName) so the budget estimate measures exactly the text the
+       prompt prints. */
     function speakerNameResolver(contextArg = null) {
         const resolved = contextArg ?? context();
-        const user = resolved.name1 ?? 'User';
+        const userFallback = resolved.name1 || 'User';
         const assistantFallback = resolved.name2 || 'Assistant';
-        return desc => (desc.isUser ? (user || 'User') : (desc.name || assistantFallback || 'Assistant'));
+        return desc => desc.name || (desc.isUser ? userFallback : assistantFallback);
     }
 
     /* Prompt message lines. v0.6.5: NO text truncation — the old 1500-char
